@@ -21,20 +21,20 @@ def plot_mach_field(ax, result, title):
     ax.plot(result.x, result.y[:, 0], "k-", linewidth=1.8)
     ax.plot(result.x, result.y[:, -1], "k-", linewidth=1.8)
     ax.set(title=title, xlabel="x", ylabel="y")
+    ax.set_aspect("equal", adjustable="box")
     plt.colorbar(contour, ax=ax, label="Mach number")
 
 
 def plot_mesh(ax, result, title="Characteristic mesh", point_skip=4,
-              equal_aspect=False):
+              equal_aspect=True):
     """Draw C+ and C- as a dedicated, high-contrast mesh panel."""
     plot_characteristic_mesh(
-        ax, result, station_skip=1, point_skip=point_skip,
+        ax, result, station_skip=8, point_skip=point_skip,
         linewidth=0.65, alpha=0.8,
     )
     ax.plot(result.x, result.y[:, 0], "k-", linewidth=2.0, label="bottom wall")
     ax.plot(result.x, result.y[:, -1], "k-", linewidth=2.0, label="top wall")
     ax.set(title=title, xlabel="x", ylabel="y")
-    if equal_aspect:
-        ax.set_aspect("equal", adjustable="box")
+    ax.set_aspect("equal", adjustable="box")
     ax.legend(loc="best")
     ax.grid(alpha=0.2)
