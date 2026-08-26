@@ -1,0 +1,454 @@
+"""Steady two-dimensional and axisymmetric method of characteristics.
+
+The solver marches a structured front downstream from prescribed supersonic
+inlet data.  Planar flow uses the exact isentropic compatibility invariants
+``theta - nu`` on C+ and ``theta + nu`` on C-.  Axisymmetric flow adds the
+standard radius source term with a predictor/corrector integration.
+
+Angles are expressed in degrees, consistently with :mod:`aerokit.aero.degree`.
+The method is intended for continuous, shock-free regions.  Same-family
+characteristic crossings are reported because they indicate loss of the
+single-valued isentropic solution and are natural candidates for later shock
+fitting.
+"""
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.interpolate import LinearNDInterpolator
+
+from aerokit.aero import Isentropic as Is
+from aerokit.aero import Supersonic as sup
+from aerokit.aero import degree as deg
+from aerokit.aero.model2D import State2DMach
+from aerokit.common import defaultgas as defg
+
+
+@dataclass(frozen=True)
+class Wall:
+    """A wall described by its ordinate and local tangent angle."""
+
+    y: object
+    angle: object = None
+    name: str = "wall"
+
+    def ordinate(self, x):
+        return np.asarray(self.y(x), dtype=float)
+
+    def tangent_angle(self, x):
+        if self.angle is not None:
+            return np.asarray(self.angle(x), dtype=float)
+        x = np.asarray(x, dtype=float)
+        step = 1.0e-6 * np.maximum(1.0, np.abs(x))
+        slope = (self.ordinate(x + step) - self.ordinate(x - step)) / (2.0 * step)
+        return deg.atan(slope)
+
+    @classmethod
+    def line(cls, y0, angle=0.0, x0=0.0, name="wall"):
+        """Build a straight wall through ``(x0, y0)``."""
+        return cls(
+            y=lambda x: y0 + (np.asarray(x) - x0) * deg.tan(angle),
+            angle=lambda x: np.zeros_like(np.asarray(x), dtype=float) + angle,
+            name=name,
+        )
+
+    @classmethod
+    def axis(cls):
+        """Build the symmetry axis ``y=0``."""
+        return cls.line(0.0, 0.0, name="axis")
+
+
+@dataclass(frozen=True)
+class NonReflectingBoundary:
+    """A permeable boundary prescribing the outgoing C- invariant.
+
+    The boundary has a geometric ordinate used to truncate the computational
+    mesh, but it does not impose flow tangency.  Instead ``theta + nu`` is
+    prescribed, allowing the incoming C+ information to leave without a wall
+    reflection.  ``invariant`` may be a scalar or a callable of ``x``.
+    """
+
+    y: object
+    invariant: object
+    name: str = "nonreflecting boundary"
+
+    def ordinate(self, x):
+        return np.asarray(self.y(x), dtype=float)
+
+    def cminus_invariant(self, x):
+        if callable(self.invariant):
+            return np.asarray(self.invariant(x), dtype=float)
+        return np.zeros_like(np.asarray(x), dtype=float) + self.invariant
+
+    @classmethod
+    def line(cls, y, invariant, name="nonreflecting boundary"):
+        return cls(
+            y=lambda x: np.zeros_like(np.asarray(x), dtype=float) + y,
+            invariant=invariant,
+            name=name,
+        )
+
+
+@dataclass(frozen=True)
+class CharacteristicCrossing:
+    """Intersection between two characteristics of the same family."""
+
+    family: str
+    first: int
+    second: int
+    x: float
+    y: float
+
+
+class CharacteristicIntersectionError(RuntimeError):
+    """Raised when same-family characteristics cross during a march."""
+
+    def __init__(self, crossings):
+        self.crossings = tuple(crossings)
+        first = self.crossings[0]
+        super().__init__(
+            f"{first.family} characteristics {first.first} and {first.second} "
+            f"cross near ({first.x:.6g}, {first.y:.6g})"
+        )
+
+
+@dataclass
+class MOCResult:
+    """Structured characteristic solution and crossing diagnostics."""
+
+    x: np.ndarray
+    y: np.ndarray
+    mach: np.ndarray
+    angle: np.ndarray
+    rho: np.ndarray
+    p: np.ndarray
+    cplus_foot_y: np.ndarray
+    cminus_foot_y: np.ndarray
+    crossings: list
+    geometry: str
+    gamma: float
+
+    def state(self, station=-1):
+        return State2DMach(
+            self.mach[station], self.angle[station],
+            self.rho[station], self.p[station], self.gamma
+        )
+
+
+def interpolate_mesh(result, x, y, fields=("mach", "angle", "rho", "p"),
+                     fill_value=np.nan):
+    """Interpolate solution fields at arbitrary physical ``(x, y)`` points.
+
+    ``x`` and ``y`` may be scalars or broadcast-compatible arrays.  The return
+    value is a dictionary whose arrays have the broadcast query shape.
+    """
+    x_query, y_query = np.broadcast_arrays(
+        np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    )
+    x_grid = np.broadcast_to(result.x[:, None], result.y.shape)
+    points = np.column_stack((x_grid.ravel(), result.y.ravel()))
+    query = np.column_stack((x_query.ravel(), y_query.ravel()))
+    inside_x = (x_query >= result.x[0]) & (x_query <= result.x[-1])
+    bottom = np.interp(x_query, result.x, result.y[:, 0])
+    top = np.interp(x_query, result.x, result.y[:, -1])
+    inside = inside_x & (y_query >= bottom) & (y_query <= top)
+    interpolated = {}
+    for field in fields:
+        values = np.asarray(getattr(result, field), dtype=float)
+        if values.shape != result.y.shape:
+            raise ValueError(f"field {field!r} is not defined on the MOC mesh")
+        interpolator = LinearNDInterpolator(
+            points, values.ravel(), fill_value=fill_value
+        )
+        field_values = np.asarray(interpolator(query)).reshape(x_query.shape)
+        interpolated[field] = np.where(inside, field_values, fill_value)
+    return interpolated
+
+
+def interpolate_line(result, start, end, npoint=201,
+                     fields=("mach", "angle", "rho", "p"), fill_value=np.nan):
+    """Interpolate solution fields along the segment ``start``--``end``."""
+    start = np.asarray(start, dtype=float)
+    end = np.asarray(end, dtype=float)
+    if start.shape != (2,) or end.shape != (2,):
+        raise ValueError("start and end must be (x, y) coordinate pairs")
+    coordinate = np.linspace(0.0, 1.0, npoint)
+    x = start[0] + coordinate * (end[0] - start[0])
+    y = start[1] + coordinate * (end[1] - start[1])
+    values = interpolate_mesh(result, x, y, fields, fill_value)
+    return {"s": coordinate, "x": x, "y": y, **values}
+
+
+def _segment_intersection(a0, a1, b0, b1, tolerance=1.0e-12):
+    """Return the strict interior intersection of two line segments."""
+    p = np.asarray(a0, dtype=float)
+    r = np.asarray(a1, dtype=float) - p
+    q = np.asarray(b0, dtype=float)
+    s = np.asarray(b1, dtype=float) - q
+    cross_rs = r[0] * s[1] - r[1] * s[0]
+    if abs(cross_rs) <= tolerance:
+        return None
+    qp = q - p
+    t = (qp[0] * s[1] - qp[1] * s[0]) / cross_rs
+    u = (qp[0] * r[1] - qp[1] * r[0]) / cross_rs
+    if tolerance < t < 1.0 - tolerance and tolerance < u < 1.0 - tolerance:
+        return tuple(p + t * r)
+    return None
+
+
+def characteristic_crossings(starts, ends, family):
+    """Find strict interior crossings among segments of one family."""
+    crossings = []
+    for first in range(len(starts) - 1):
+        for second in range(first + 1, len(starts)):
+            point = _segment_intersection(
+                starts[first], ends[first], starts[second], ends[second]
+            )
+            if point is not None:
+                crossings.append(
+                    CharacteristicCrossing(family, first, second, *point)
+                )
+    return crossings
+
+
+class MOC2D:
+    """Front-marching MOC solver for planar or axisymmetric supersonic flow.
+
+    Parameters
+    ----------
+    bottom, top:
+        :class:`Wall` objects.  ``top`` may instead be a
+        :class:`NonReflectingBoundary`.  In axisymmetric mode ``bottom`` may
+        be :meth:`Wall.axis`.
+    geometry:
+        ``"planar"`` or ``"axisymmetric"``.
+    gamma:
+        Ratio of specific heats.
+    intersection_policy:
+        ``"record"`` stores same-family crossings, ``"raise"`` stops at the
+        first crossed strip, and ``"ignore"`` disables the diagnostic.
+    """
+
+    def __init__(
+        self, bottom, top, geometry="planar", gamma=defg._gamma,
+        intersection_policy="record", tolerance=1.0e-10, max_iterations=40,
+    ):
+        if geometry not in ("planar", "axisymmetric"):
+            raise ValueError("geometry must be 'planar' or 'axisymmetric'")
+        if intersection_policy not in ("record", "raise", "ignore"):
+            raise ValueError("invalid intersection_policy")
+        self.bottom = bottom
+        self.top = top
+        self.geometry = geometry
+        self.gamma = gamma
+        self.intersection_policy = intersection_policy
+        self.tolerance = tolerance
+        self.max_iterations = max_iterations
+
+    def _axisymmetric_source(self, theta, mach, radius, family):
+        """Return d(theta∓nu)/dx in degrees per unit axial length."""
+        if self.geometry == "planar":
+            return 0.0
+        if radius <= self.tolerance:
+            return 0.0
+        mu = deg.asin(1.0 / mach)
+        alpha = theta + mu if family == "C+" else theta - mu
+        denominator = radius * deg.cos(alpha)
+        if abs(denominator) <= self.tolerance:
+            return 0.0
+        source = deg.sin(mu) * deg.sin(theta) / denominator
+        # The source is in radians per axial length; invariants use degrees.
+        source = np.rad2deg(source)
+        return -source if family == "C+" else source
+
+    def _trace_invariant(self, x0, x1, y, theta, mach, y_previous,
+                         invariant_previous, family):
+        mu = deg.asin(1.0 / mach)
+        alpha = theta + mu if family == "C+" else theta - mu
+        foot = y - (x1 - x0) * deg.tan(alpha)
+        if foot < y_previous[0] - self.tolerance or foot > y_previous[-1] + self.tolerance:
+            raise ValueError(
+                f"{family} foot y={foot:.6g} leaves previous front "
+                f"[{y_previous[0]:.6g}, {y_previous[-1]:.6g}]; reduce x spacing"
+            )
+        value = np.interp(foot, y_previous, invariant_previous)
+        if self.geometry == "axisymmetric":
+            radius_mid = 0.5 * (y + foot)
+            value += (x1 - x0) * self._axisymmetric_source(
+                theta, mach, radius_mid, family
+            )
+        return value, foot
+
+    def solve(self, x, inlet_y, inlet_state):
+        """March homentropic inlet data through the requested x stations.
+
+        Mach number and angle may vary across the inlet, but stagnation
+        pressure and stagnation temperature must be uniform.  Rotational MOC
+        with entropy layers requires an additional streamline equation and is
+        deliberately rejected rather than approximated here.
+        """
+        x = np.asarray(x, dtype=float)
+        inlet_y = np.asarray(inlet_y, dtype=float)
+        if x.ndim != 1 or len(x) < 2 or np.any(np.diff(x) <= 0.0):
+            raise ValueError("x must be a strictly increasing one-dimensional array")
+        if inlet_y.ndim != 1 or len(inlet_y) < 3 or np.any(np.diff(inlet_y) <= 0.0):
+            raise ValueError("inlet_y must contain at least three increasing points")
+        mach0 = np.broadcast_to(np.asarray(inlet_state.Mach, dtype=float), inlet_y.shape)
+        theta0 = np.broadcast_to(np.asarray(inlet_state.angle, dtype=float), inlet_y.shape)
+        rho0 = np.broadcast_to(np.asarray(inlet_state.rho, dtype=float), inlet_y.shape)
+        p0 = np.broadcast_to(np.asarray(inlet_state.p, dtype=float), inlet_y.shape)
+        if np.any(mach0 <= 1.0):
+            raise ValueError("all inlet Mach numbers must be supersonic")
+        pt0 = p0 * Is.PtPs_Mach(mach0, self.gamma)
+        rtt0 = (p0 / rho0) * Is.TtTs_Mach(mach0, self.gamma)
+        if not np.allclose(pt0, pt0[0], rtol=1.0e-8, atol=1.0e-12):
+            raise ValueError("inlet stagnation pressure must be uniform")
+        if not np.allclose(rtt0, rtt0[0], rtol=1.0e-8, atol=1.0e-12):
+            raise ValueError("inlet stagnation temperature must be uniform")
+
+        nstation, npoint = len(x), len(inlet_y)
+        eta = (inlet_y - inlet_y[0]) / (inlet_y[-1] - inlet_y[0])
+        y = np.empty((nstation, npoint))
+        mach = np.empty_like(y)
+        theta = np.empty_like(y)
+        y[0] = inlet_y
+        mach[0], theta[0] = mach0, theta0
+        nu = np.empty_like(y)
+        nu[0] = sup.PrandtlMeyer_Mach(mach0, self.gamma)
+        cplus_foot_y = np.full_like(y, np.nan)
+        cminus_foot_y = np.full_like(y, np.nan)
+        crossings = []
+
+        for station in range(1, nstation):
+            y_bottom = float(self.bottom.ordinate(x[station]))
+            y_top = float(self.top.ordinate(x[station]))
+            if y_top <= y_bottom:
+                raise ValueError(f"walls overlap at x={x[station]:.6g}")
+            y[station] = y_bottom + eta * (y_top - y_bottom)
+            k_cplus_previous = theta[station - 1] - nu[station - 1]
+            k_cminus_previous = theta[station - 1] + nu[station - 1]
+            plus_feet = np.empty(npoint)
+            minus_feet = np.empty(npoint)
+
+            # Bottom wall (or symmetry axis): C- supplies the incoming datum.
+            theta[station, 0] = float(self.bottom.tangent_angle(x[station]))
+            mach_guess = mach[station - 1, 0]
+            k_minus, minus_feet[0] = self._trace_invariant(
+                x[station - 1], x[station], y[station, 0], theta[station, 0],
+                mach_guess, y[station - 1], k_cminus_previous, "C-"
+            )
+            nu[station, 0] = k_minus - theta[station, 0]
+            plus_feet[0] = np.nan
+
+            # Interior points receive one invariant from each family.
+            for point in range(1, npoint - 1):
+                theta_guess = theta[station - 1, point]
+                mach_guess = mach[station - 1, point]
+                for _ in range(self.max_iterations):
+                    k_plus, plus_foot = self._trace_invariant(
+                        x[station - 1], x[station], y[station, point],
+                        theta_guess, mach_guess, y[station - 1],
+                        k_cplus_previous, "C+"
+                    )
+                    k_minus, minus_foot = self._trace_invariant(
+                        x[station - 1], x[station], y[station, point],
+                        theta_guess, mach_guess, y[station - 1],
+                        k_cminus_previous, "C-"
+                    )
+                    theta_new = 0.5 * (k_plus + k_minus)
+                    nu_new = 0.5 * (k_minus - k_plus)
+                    mach_new = sup.Mach_PrandtlMeyer(nu_new, self.gamma)
+                    if max(abs(theta_new - theta_guess), abs(mach_new - mach_guess)) < self.tolerance:
+                        break
+                    theta_guess, mach_guess = theta_new, mach_new
+                else:
+                    raise RuntimeError(f"MOC iteration did not converge at station {station}, point {point}")
+                theta[station, point], nu[station, point] = theta_new, nu_new
+                plus_feet[point], minus_feet[point] = plus_foot, minus_foot
+
+            # At a solid top wall, impose tangency.  At a nonreflecting top
+            # boundary, prescribe the outgoing C- invariant and combine it
+            # with the C+ invariant arriving from the interior.
+            if isinstance(self.top, NonReflectingBoundary):
+                k_minus = float(self.top.cminus_invariant(x[station]))
+                theta_guess = theta[station - 1, -1]
+                mach_guess = mach[station - 1, -1]
+                for _ in range(self.max_iterations):
+                    k_plus, plus_foot = self._trace_invariant(
+                        x[station - 1], x[station], y[station, -1],
+                        theta_guess, mach_guess, y[station - 1],
+                        k_cplus_previous, "C+"
+                    )
+                    theta_new = 0.5 * (k_plus + k_minus)
+                    nu_new = 0.5 * (k_minus - k_plus)
+                    mach_new = sup.Mach_PrandtlMeyer(nu_new, self.gamma)
+                    if max(
+                        abs(theta_new - theta_guess),
+                        abs(mach_new - mach_guess),
+                    ) < self.tolerance:
+                        break
+                    theta_guess, mach_guess = theta_new, mach_new
+                else:
+                    raise RuntimeError(
+                        f"MOC iteration did not converge at top boundary, station {station}"
+                    )
+                theta[station, -1], nu[station, -1] = theta_new, nu_new
+                plus_feet[-1] = plus_foot
+            else:
+                theta[station, -1] = float(self.top.tangent_angle(x[station]))
+                mach_guess = mach[station - 1, -1]
+                k_plus, plus_feet[-1] = self._trace_invariant(
+                    x[station - 1], x[station], y[station, -1],
+                    theta[station, -1], mach_guess, y[station - 1],
+                    k_cplus_previous, "C+"
+                )
+                nu[station, -1] = theta[station, -1] - k_plus
+            minus_feet[-1] = np.nan
+            mach[station] = sup.Mach_PrandtlMeyer(nu[station], self.gamma)
+            if np.any(mach[station] <= 1.0):
+                raise ValueError(f"solution ceases to be supersonic at station {station}")
+
+            if self.intersection_policy != "ignore":
+                plus_valid = np.isfinite(plus_feet)
+                minus_valid = np.isfinite(minus_feet)
+                plus_starts = np.column_stack(
+                    (np.full(np.count_nonzero(plus_valid), x[station - 1]), plus_feet[plus_valid])
+                )
+                minus_starts = np.column_stack(
+                    (np.full(np.count_nonzero(minus_valid), x[station - 1]), minus_feet[minus_valid])
+                )
+                plus_ends = np.column_stack(
+                    (np.full(np.count_nonzero(plus_valid), x[station]), y[station, plus_valid])
+                )
+                minus_ends = np.column_stack(
+                    (np.full(np.count_nonzero(minus_valid), x[station]), y[station, minus_valid])
+                )
+                strip_crossings = characteristic_crossings(plus_starts, plus_ends, "C+")
+                strip_crossings += characteristic_crossings(minus_starts, minus_ends, "C-")
+                crossings.extend(strip_crossings)
+                if strip_crossings and self.intersection_policy == "raise":
+                    raise CharacteristicIntersectionError(strip_crossings)
+            cplus_foot_y[station] = plus_feet
+            cminus_foot_y[station] = minus_feet
+
+        # Recover thermodynamic variables from constant total pressure and
+        # temperature along the isentropic field, using inlet profiles.
+        p = pt0[0] / Is.PtPs_Mach(mach, self.gamma)
+        rt = rtt0[0] / Is.TtTs_Mach(mach, self.gamma)
+        rho = p / rt
+        return MOCResult(
+            x, y, mach, theta, rho, p, cplus_foot_y, cminus_foot_y,
+            crossings, self.geometry, self.gamma
+        )
+
+
+class MOC2DAxi(MOC2D):
+    """Axisymmetric specialization with a symmetry-axis bottom boundary."""
+
+    def __init__(self, top, bottom=None, **kwargs):
+        super().__init__(
+            Wall.axis() if bottom is None else bottom,
+            top,
+            geometry="axisymmetric",
+            **kwargs,
+        )
