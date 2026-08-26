@@ -1,0 +1,225 @@
+import numpy as np
+import pytest
+
+from aerokit.aero import MassFlow
+from aerokit.aero import Supersonic as sup
+from aerokit.aero import degree as deg
+from aerokit.aero.MOC import (
+    IsentropicInvariantKernel,
+    MOC2D,
+    MOC2DAxi,
+    NonReflectingBoundary,
+    Wall,
+    characteristic_crossings,
+    interpolate_line,
+    interpolate_mesh,
+)
+from aerokit.aero.model2D import State2DMach
+from aerokit.aero.plot.moc import characteristic_paths
+from aerokit.aero.simplewave import PlanarSimpleWave
+
+
+def test_uniform_planar_channel_is_exact():
+    x = np.linspace(0.0, 0.5, 51)
+    inlet_y = np.linspace(0.0, 1.0, 61)
+    result = MOC2D(Wall.line(0.0), Wall.line(1.0)).solve(
+        x, inlet_y, State2DMach(Mach=2.0)
+    )
+    assert result.mach == pytest.approx(2.0, abs=2.0e-11)
+    assert result.angle == pytest.approx(0.0, abs=2.0e-11)
+    assert result.p == pytest.approx(1.0, abs=2.0e-11)
+    assert not result.crossings
+
+
+def test_centered_expansion_matches_prandtl_meyer_wall_state():
+    turn = -5.0
+    inlet_mach = 2.0
+    result = MOC2D(Wall.line(0.0, turn), Wall.line(1.0)).solve(
+        np.linspace(0.0, 0.4, 81),
+        np.linspace(0.0, 1.0, 81),
+        State2DMach(Mach=inlet_mach),
+    )
+    exact_mach = sup.Mach_PrandtlMeyer(
+        sup.PrandtlMeyer_Mach(inlet_mach) + abs(turn)
+    )
+    assert result.angle[1:, 0] == pytest.approx(turn, abs=2.0e-11)
+    assert result.mach[1:, 0] == pytest.approx(exact_mach, abs=2.0e-11)
+    assert not result.crossings
+
+
+def test_uniform_axisymmetric_channel_is_exact():
+    result = MOC2DAxi(Wall.line(1.0)).solve(
+        np.linspace(0.0, 0.2, 21),
+        np.linspace(0.0, 1.0, 41),
+        State2DMach(Mach=2.5),
+    )
+    assert result.mach == pytest.approx(2.5, abs=2.0e-11)
+    assert result.angle == pytest.approx(0.0, abs=2.0e-11)
+
+
+def test_same_family_crossing_is_detected():
+    starts = np.array(((0.0, 0.0), (0.0, 1.0), (0.0, 2.0)))
+    ends = np.array(((1.0, 1.5), (1.0, 0.5), (1.0, 2.0)))
+    crossings = characteristic_crossings(starts, ends, "C+")
+    assert len(crossings) == 1
+    assert crossings[0].family == "C+"
+    assert crossings[0].x == pytest.approx(0.5)
+    assert crossings[0].y == pytest.approx(0.75)
+
+
+def test_inlet_must_be_supersonic():
+    with pytest.raises(ValueError, match="supersonic"):
+        MOC2D(Wall.line(0.0), Wall.line(1.0)).solve(
+            np.linspace(0.0, 0.1, 3),
+            np.linspace(0.0, 1.0, 5),
+            State2DMach(Mach=0.9),
+        )
+
+
+def test_total_uniformity_check_can_be_disabled():
+    inlet_y = np.linspace(0.0, 1.0, 11)
+    inlet = State2DMach(
+        Mach=2.0,
+        rho=np.linspace(1.0, 1.1, inlet_y.size),
+        p=np.linspace(1.0, 1.2, inlet_y.size),
+    )
+    solver = MOC2D(Wall.line(0.0), Wall.line(1.0))
+    with pytest.raises(ValueError, match="stagnation pressure"):
+        solver.solve(np.linspace(0.0, 0.1, 6), inlet_y, inlet)
+    result = solver.solve(
+        np.linspace(0.0, 0.1, 6), inlet_y, inlet, check=False
+    )
+    assert result.p[0] == pytest.approx(inlet.p)
+    assert result.rho[0] == pytest.approx(inlet.rho)
+
+
+def test_custom_invariant_kernel_is_used_by_marcher():
+    class CountingKernel(IsentropicInvariantKernel):
+        def __init__(self):
+            super().__init__()
+            self.trace_calls = 0
+
+        def characteristic_angle(self, theta, mach, family):
+            self.trace_calls += 1
+            return super().characteristic_angle(theta, mach, family)
+
+    kernel = CountingKernel()
+    MOC2D(Wall.line(0.0), Wall.line(1.0), kernel=kernel).solve(
+        np.linspace(0.0, 0.1, 6),
+        np.linspace(0.0, 1.0, 11),
+        State2DMach(Mach=2.0),
+    )
+    assert kernel.trace_calls > 0
+
+
+def test_line_and_mesh_interpolation_of_uniform_solution():
+    result = MOC2D(Wall.line(0.0), Wall.line(1.0)).solve(
+        np.linspace(0.0, 0.3, 31),
+        np.linspace(0.0, 1.0, 31),
+        State2DMach(Mach=2.0),
+    )
+    line = interpolate_line(
+        result, (0.2, 0.0), (0.2, 1.0), npoint=41,
+        fields=("mach", "angle"),
+    )
+    assert line["mach"] == pytest.approx(2.0)
+    assert line["angle"] == pytest.approx(0.0)
+    x_query, y_query = np.meshgrid(
+        np.linspace(0.0, 0.3, 7), np.linspace(0.0, 1.0, 9), indexing="ij"
+    )
+    mesh = interpolate_mesh(result, x_query, y_query, fields=("mach",))
+    assert mesh["mach"] == pytest.approx(2.0)
+    outside = interpolate_mesh(result, 0.2, 1.1, fields=("mach",))
+    assert np.isnan(outside["mach"])
+
+
+def test_slow_nozzle_matches_quasi_one_dimensional_acceleration():
+    length = 2.0
+    expansion = 0.02
+
+    def height(x):
+        coordinate = np.asarray(x) / length
+        return 1.0 + expansion * coordinate**2 * (3.0 - 2.0 * coordinate)
+
+    def height_derivative(x):
+        coordinate = np.asarray(x) / length
+        return expansion * 6.0 * coordinate * (1.0 - coordinate) / length
+
+    bottom = Wall(
+        lambda x: -0.5 * height(x),
+        lambda x: deg.atan(-0.5 * height_derivative(x)),
+    )
+    top = Wall(
+        lambda x: 0.5 * height(x),
+        lambda x: deg.atan(0.5 * height_derivative(x)),
+    )
+    x = np.linspace(0.0, length, 101)
+    result = MOC2D(bottom, top).solve(
+        x, np.linspace(-0.5, 0.5, 61), State2DMach(Mach=2.0)
+    )
+    expected = MassFlow.MachSup_Sigma(
+        MassFlow.Sigma_Mach(2.0) * height(x) / height(0.0)
+    )
+    integral = np.sum(
+        0.5 * (result.mach[:, 1:] + result.mach[:, :-1])
+        * np.diff(result.y, axis=1),
+        axis=1,
+    )
+    average = integral / (
+        result.y[:, -1] - result.y[:, 0]
+    )
+    assert average == pytest.approx(expected, abs=1.0e-4)
+
+
+def test_nonreflecting_boundary_preserves_uniform_simple_wave():
+    inlet = State2DMach(Mach=2.0)
+    invariant = sup.PrandtlMeyer_Mach(inlet.Mach)
+    result = MOC2D(
+        Wall.line(0.0), NonReflectingBoundary.line(0.4, invariant)
+    ).solve(
+        np.linspace(0.0, 0.3, 31), np.linspace(0.0, 0.4, 41), inlet
+    )
+    assert result.mach == pytest.approx(2.0, abs=2.0e-11)
+    assert result.angle == pytest.approx(0.0, abs=2.0e-11)
+
+
+def test_planar_simple_wave_has_constant_invariant_and_straight_cplus():
+    wall = Wall(
+        lambda x: -0.02 * np.asarray(x) ** 2,
+        lambda x: deg.atan(-0.04 * np.asarray(x)),
+    )
+    simple_wave = PlanarSimpleWave(
+        wall, np.linspace(0.0, 0.5, 1001), State2DMach(Mach=2.0)
+    )
+    assert simple_wave.wall_angle + simple_wave.wall_nu == pytest.approx(
+        simple_wave.cminus_invariant
+    )
+    sample = 400
+    x_query = 0.5
+    y_query = (
+        simple_wave.wall_y[sample]
+        + simple_wave.cplus_slope[sample]
+        * (x_query - simple_wave.wall_x[sample])
+    )
+    profile = simple_wave.vertical_profile(x_query, np.array([y_query]))
+    assert profile["mach"][0] == pytest.approx(
+        simple_wave.wall_mach[sample], rel=2.0e-4
+    )
+
+
+def test_reconstructed_uniform_characteristics_have_mach_line_slopes():
+    result = MOC2D(Wall.line(0.0), Wall.line(1.0)).solve(
+        np.linspace(0.0, 0.4, 41),
+        np.linspace(0.0, 1.0, 41),
+        State2DMach(Mach=2.0),
+    )
+    expected_slope = deg.tan(deg.asin(0.5))
+    for family, sign in (("C+", 1.0), ("C-", -1.0)):
+        paths = characteristic_paths(
+            result, family, station_skip=5, point_skip=5
+        )
+        slopes = np.concatenate([
+            np.diff(y_path) / np.diff(x_path)
+            for x_path, y_path in paths
+        ])
+        assert slopes == pytest.approx(sign * expected_slope, abs=2.0e-12)

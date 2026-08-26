@@ -20,9 +20,9 @@ from aerokit.aero.simplewave import PlanarSimpleWave
 from _plot import plot_mach_field, plot_mesh
 
 
-TURN = -5.0
+TURN = -8.0
 LENGTH = 0.6
-SMOOTHING_LENGTH = 0.06
+SMOOTHING_LENGTH = 0.1
 CUT_X = 0.45
 FAR_FIELD_Y = 0.55
 
@@ -44,22 +44,62 @@ def smooth_wall():
     return Wall(ordinate, angle, name="smooth expansion wall")
 
 
-def solve_expansion(nstation, npoint):
+def smooth_wall_parabolic(transition_length=SMOOTHING_LENGTH):
+    """Return a C1 wall joining angles 0 and TURN with a parabola.
+
+    The wall is horizontal for ``x <= 0``, parabolic over
+    ``0 < x < transition_length``, and exactly linear at angle ``TURN``
+    afterwards.  Both ordinate and tangent are continuous at the joins.
+    """
+    if transition_length <= 0.0:
+        raise ValueError("transition_length must be positive")
+    final_slope = deg.tan(TURN)
+
+    def ordinate(x):
+        x = np.asarray(x)
+        return np.where(
+            x <= 0.0,
+            0.0,
+            np.where(
+                x < transition_length,
+                0.5 * final_slope * x**2 / transition_length,
+                final_slope * (x - 0.5 * transition_length),
+            ),
+        )
+
+    def angle(x):
+        x = np.asarray(x)
+        slope = np.where(
+            x <= 0.0,
+            0.0,
+            np.where(
+                x < transition_length,
+                final_slope * x / transition_length,
+                final_slope,
+            ),
+        )
+        return deg.atan(slope)
+
+    return Wall(ordinate, angle, name="parabolic smooth expansion wall")
+
+
+def solve_expansion(nstation, npoint, wall=None):
     x = np.linspace(0.0, LENGTH, nstation)
+    wall = smooth_wall() if wall is None else wall
     inlet = State2DMach(Mach=2.0)
     invariant = sup.PrandtlMeyer_Mach(inlet.Mach)
     result = MOC2D(
-        smooth_wall(), NonReflectingBoundary.line(FAR_FIELD_Y, invariant)
+        wall, NonReflectingBoundary.line(FAR_FIELD_Y, invariant)
     ).solve(
         x, np.linspace(0.0, FAR_FIELD_Y, npoint), inlet
     )
-    bottom_at_cut = float(smooth_wall().ordinate(CUT_X))
+    bottom_at_cut = float(wall.ordinate(CUT_X))
     cut = interpolate_line(
         result, (CUT_X, bottom_at_cut), (CUT_X, FAR_FIELD_Y),
         npoint=401, fields=("mach",),
     )
     theory = PlanarSimpleWave(
-        smooth_wall(), np.linspace(0.0, LENGTH, 4001), inlet
+        wall, np.linspace(0.0, LENGTH, 4001), inlet
     ).vertical_profile(CUT_X, cut["y"])
     return result, cut, theory
 
@@ -67,7 +107,7 @@ def solve_expansion(nstation, npoint):
 def convergence_study():
     """Return three solutions and errors relative to simple-wave theory."""
     resolutions = ((41, 61), (81, 121), (161, 241))
-    cases = [solve_expansion(*resolution) for resolution in resolutions]
+    cases = [solve_expansion(*resolution, wall=smooth_wall_parabolic()) for resolution in resolutions]
     errors = np.array([
         np.sqrt(np.nanmean((cut["mach"] - theory["mach"]) ** 2))
         for _, cut, theory in cases

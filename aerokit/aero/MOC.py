@@ -112,6 +112,101 @@ class CharacteristicIntersectionError(RuntimeError):
         )
 
 
+class MOCInvariantKernel:
+    """Interface between the MOC marching algorithm and flow physics.
+
+    A replacement kernel defines the compatibility variables transported on
+    C+ and C-, how they determine the local flow state, the characteristic
+    directions, and the thermodynamic reconstruction.  This separation is
+    intended for non-isentropic or alternative axisymmetric formulations.
+    """
+
+    def invariants(self, theta, mach):
+        """Return arrays ``(K_plus, K_minus)`` for a local flow state."""
+        raise NotImplementedError
+
+    def state_from_invariants(self, k_plus, k_minus):
+        """Return ``(theta, mach)`` from the two compatibility values."""
+        raise NotImplementedError
+
+    def state_from_wall(self, theta, invariant, family):
+        """Return ``(theta, mach)`` given wall angle and one invariant."""
+        raise NotImplementedError
+
+    def characteristic_angle(self, theta, mach, family):
+        """Return the physical angle of a C+ or C- characteristic."""
+        raise NotImplementedError
+
+    def source_increment(self, x0, x1, y0, y1, theta, mach, family):
+        """Return the compatibility-source increment along one segment."""
+        return 0.0
+
+    def thermodynamic_fields(self, mach, pt0, rtt0, eta):
+        """Return ``(rho, p)`` over the completed characteristic mesh."""
+        raise NotImplementedError
+
+
+class IsentropicInvariantKernel(MOCInvariantKernel):
+    """Perfect-gas isentropic compatibility kernel for planar or axi flow."""
+
+    def __init__(self, geometry="planar", gamma=defg._gamma, tolerance=1.0e-10):
+        if geometry not in ("planar", "axisymmetric"):
+            raise ValueError("geometry must be 'planar' or 'axisymmetric'")
+        self.geometry = geometry
+        self.gamma = gamma
+        self.tolerance = tolerance
+
+    def invariants(self, theta, mach):
+        nu = sup.PrandtlMeyer_Mach(mach, self.gamma)
+        return theta - nu, theta + nu
+
+    def state_from_invariants(self, k_plus, k_minus):
+        theta = 0.5 * (k_plus + k_minus)
+        nu = 0.5 * (k_minus - k_plus)
+        return theta, sup.Mach_PrandtlMeyer(nu, self.gamma)
+
+    def state_from_wall(self, theta, invariant, family):
+        if family == "C-":
+            nu = invariant - theta
+        elif family == "C+":
+            nu = theta - invariant
+        else:
+            raise ValueError("family must be 'C+' or 'C-'")
+        return theta, sup.Mach_PrandtlMeyer(nu, self.gamma)
+
+    def characteristic_angle(self, theta, mach, family):
+        mu = deg.asin(1.0 / mach)
+        if family == "C+":
+            return theta + mu
+        if family == "C-":
+            return theta - mu
+        raise ValueError("family must be 'C+' or 'C-'")
+
+    def source_increment(self, x0, x1, y0, y1, theta, mach, family):
+        if self.geometry == "planar":
+            return 0.0
+        radius = 0.5 * (y0 + y1)
+        if radius <= self.tolerance:
+            return 0.0
+        mu = deg.asin(1.0 / mach)
+        alpha = self.characteristic_angle(theta, mach, family)
+        denominator = radius * deg.cos(alpha)
+        if abs(denominator) <= self.tolerance:
+            return 0.0
+        source = np.rad2deg(deg.sin(mu) * deg.sin(theta) / denominator)
+        derivative = -source if family == "C+" else source
+        return (x1 - x0) * derivative
+
+    def thermodynamic_fields(self, mach, pt0, rtt0, eta):
+        # eta labels the transverse mesh lines.  A kernel with a true
+        # streamline/entropy equation can replace this frozen-profile model.
+        pt = np.broadcast_to(np.asarray(pt0), mach.shape)
+        rtt = np.broadcast_to(np.asarray(rtt0), mach.shape)
+        p = pt / Is.PtPs_Mach(mach, self.gamma)
+        rt = rtt / Is.TtTs_Mach(mach, self.gamma)
+        return p / rt, p
+
+
 @dataclass
 class MOCResult:
     """Structured characteristic solution and crossing diagnostics."""
@@ -227,11 +322,20 @@ class MOC2D:
     intersection_policy:
         ``"record"`` stores same-family crossings, ``"raise"`` stops at the
         first crossed strip, and ``"ignore"`` disables the diagnostic.
+    tolerance, max_iterations:
+        Convergence tolerance and iteration limit for characteristic feet.
+    kernel:
+        Optional :class:`MOCInvariantKernel`.  The default is an
+        :class:`IsentropicInvariantKernel` consistent with ``geometry`` and
+        ``gamma``.  A replacement can change compatibility relations,
+        characteristic directions, source terms, and thermodynamics without
+        changing the mesh marcher.
     """
 
     def __init__(
         self, bottom, top, geometry="planar", gamma=defg._gamma,
         intersection_policy="record", tolerance=1.0e-10, max_iterations=40,
+        kernel=None,
     ):
         if geometry not in ("planar", "axisymmetric"):
             raise ValueError("geometry must be 'planar' or 'axisymmetric'")
@@ -244,27 +348,24 @@ class MOC2D:
         self.intersection_policy = intersection_policy
         self.tolerance = tolerance
         self.max_iterations = max_iterations
-
-    def _axisymmetric_source(self, theta, mach, radius, family):
-        """Return d(theta∓nu)/dx in degrees per unit axial length."""
-        if self.geometry == "planar":
-            return 0.0
-        if radius <= self.tolerance:
-            return 0.0
-        mu = deg.asin(1.0 / mach)
-        alpha = theta + mu if family == "C+" else theta - mu
-        denominator = radius * deg.cos(alpha)
-        if abs(denominator) <= self.tolerance:
-            return 0.0
-        source = deg.sin(mu) * deg.sin(theta) / denominator
-        # The source is in radians per axial length; invariants use degrees.
-        source = np.rad2deg(source)
-        return -source if family == "C+" else source
+        self.kernel = kernel or IsentropicInvariantKernel(
+            geometry, gamma, tolerance
+        )
 
     def _trace_invariant(self, x0, x1, y, theta, mach, y_previous,
                          invariant_previous, family):
-        mu = deg.asin(1.0 / mach)
-        alpha = theta + mu if family == "C+" else theta - mu
+        """Trace one compatibility value back to the previous front.
+
+        The characteristic through the trial point ``(x1, y)`` is locally
+        approximated by a straight segment with the direction supplied by
+        the physics kernel.  Its intersection (the *foot*) with the previous
+        front ``x=x0`` identifies where the incoming C+ or C- information
+        originates.  The invariant is linearly interpolated there, then the
+        kernel's compatibility-source integral is added.  Fixed-point
+        iterations in :meth:`solve` update the trial state and its foot until
+        they are mutually consistent.
+        """
+        alpha = self.kernel.characteristic_angle(theta, mach, family)
         foot = y - (x1 - x0) * deg.tan(alpha)
         if foot < y_previous[0] - self.tolerance or foot > y_previous[-1] + self.tolerance:
             raise ValueError(
@@ -272,20 +373,32 @@ class MOC2D:
                 f"[{y_previous[0]:.6g}, {y_previous[-1]:.6g}]; reduce x spacing"
             )
         value = np.interp(foot, y_previous, invariant_previous)
-        if self.geometry == "axisymmetric":
-            radius_mid = 0.5 * (y + foot)
-            value += (x1 - x0) * self._axisymmetric_source(
-                theta, mach, radius_mid, family
-            )
+        value += self.kernel.source_increment(
+            x0, x1, foot, y, theta, mach, family
+        )
         return value, foot
 
-    def solve(self, x, inlet_y, inlet_state):
-        """March homentropic inlet data through the requested x stations.
+    def solve(self, x, inlet_y, inlet_state, check=True):
+        """March inlet data through the requested axial stations.
 
-        Mach number and angle may vary across the inlet, but stagnation
-        pressure and stagnation temperature must be uniform.  Rotational MOC
-        with entropy layers requires an additional streamline equation and is
-        deliberately rejected rather than approximated here.
+        Parameters
+        ----------
+        x : array_like
+            Strictly increasing axial stations at which fronts are computed.
+        inlet_y : array_like
+            Increasing transverse coordinates of the inlet-front points.
+        inlet_state : State2DMach
+            Inlet Mach number, flow angle, density, and static pressure;
+            scalar fields are broadcast over ``inlet_y``.
+        check : bool, optional
+            If true (default), require uniform inlet stagnation pressure and
+            stagnation temperature.  Set false for nonuniform inlet totals or
+            when a replacement kernel provides the appropriate physics.
+
+        Returns
+        -------
+        MOCResult
+            Flow fields, characteristic feet, and crossing diagnostics.
         """
         x = np.asarray(x, dtype=float)
         inlet_y = np.asarray(inlet_y, dtype=float)
@@ -301,9 +414,9 @@ class MOC2D:
             raise ValueError("all inlet Mach numbers must be supersonic")
         pt0 = p0 * Is.PtPs_Mach(mach0, self.gamma)
         rtt0 = (p0 / rho0) * Is.TtTs_Mach(mach0, self.gamma)
-        if not np.allclose(pt0, pt0[0], rtol=1.0e-8, atol=1.0e-12):
+        if check and not np.allclose(pt0, pt0[0], rtol=1.0e-8, atol=1.0e-12):
             raise ValueError("inlet stagnation pressure must be uniform")
-        if not np.allclose(rtt0, rtt0[0], rtol=1.0e-8, atol=1.0e-12):
+        if check and not np.allclose(rtt0, rtt0[0], rtol=1.0e-8, atol=1.0e-12):
             raise ValueError("inlet stagnation temperature must be uniform")
 
         nstation, npoint = len(x), len(inlet_y)
@@ -313,8 +426,9 @@ class MOC2D:
         theta = np.empty_like(y)
         y[0] = inlet_y
         mach[0], theta[0] = mach0, theta0
-        nu = np.empty_like(y)
-        nu[0] = sup.PrandtlMeyer_Mach(mach0, self.gamma)
+        cplus = np.empty_like(y)
+        cminus = np.empty_like(y)
+        cplus[0], cminus[0] = self.kernel.invariants(theta0, mach0)
         cplus_foot_y = np.full_like(y, np.nan)
         cminus_foot_y = np.full_like(y, np.nan)
         crossings = []
@@ -325,8 +439,8 @@ class MOC2D:
             if y_top <= y_bottom:
                 raise ValueError(f"walls overlap at x={x[station]:.6g}")
             y[station] = y_bottom + eta * (y_top - y_bottom)
-            k_cplus_previous = theta[station - 1] - nu[station - 1]
-            k_cminus_previous = theta[station - 1] + nu[station - 1]
+            k_cplus_previous = cplus[station - 1]
+            k_cminus_previous = cminus[station - 1]
             plus_feet = np.empty(npoint)
             minus_feet = np.empty(npoint)
 
@@ -337,7 +451,12 @@ class MOC2D:
                 x[station - 1], x[station], y[station, 0], theta[station, 0],
                 mach_guess, y[station - 1], k_cminus_previous, "C-"
             )
-            nu[station, 0] = k_minus - theta[station, 0]
+            theta[station, 0], mach[station, 0] = self.kernel.state_from_wall(
+                theta[station, 0], k_minus, "C-"
+            )
+            cplus[station, 0], cminus[station, 0] = self.kernel.invariants(
+                theta[station, 0], mach[station, 0]
+            )
             plus_feet[0] = np.nan
 
             # Interior points receive one invariant from each family.
@@ -355,15 +474,18 @@ class MOC2D:
                         theta_guess, mach_guess, y[station - 1],
                         k_cminus_previous, "C-"
                     )
-                    theta_new = 0.5 * (k_plus + k_minus)
-                    nu_new = 0.5 * (k_minus - k_plus)
-                    mach_new = sup.Mach_PrandtlMeyer(nu_new, self.gamma)
+                    theta_new, mach_new = self.kernel.state_from_invariants(
+                        k_plus, k_minus
+                    )
                     if max(abs(theta_new - theta_guess), abs(mach_new - mach_guess)) < self.tolerance:
                         break
                     theta_guess, mach_guess = theta_new, mach_new
                 else:
                     raise RuntimeError(f"MOC iteration did not converge at station {station}, point {point}")
-                theta[station, point], nu[station, point] = theta_new, nu_new
+                theta[station, point], mach[station, point] = theta_new, mach_new
+                cplus[station, point], cminus[station, point] = self.kernel.invariants(
+                    theta_new, mach_new
+                )
                 plus_feet[point], minus_feet[point] = plus_foot, minus_foot
 
             # At a solid top wall, impose tangency.  At a nonreflecting top
@@ -379,9 +501,9 @@ class MOC2D:
                         theta_guess, mach_guess, y[station - 1],
                         k_cplus_previous, "C+"
                     )
-                    theta_new = 0.5 * (k_plus + k_minus)
-                    nu_new = 0.5 * (k_minus - k_plus)
-                    mach_new = sup.Mach_PrandtlMeyer(nu_new, self.gamma)
+                    theta_new, mach_new = self.kernel.state_from_invariants(
+                        k_plus, k_minus
+                    )
                     if max(
                         abs(theta_new - theta_guess),
                         abs(mach_new - mach_guess),
@@ -392,7 +514,10 @@ class MOC2D:
                     raise RuntimeError(
                         f"MOC iteration did not converge at top boundary, station {station}"
                     )
-                theta[station, -1], nu[station, -1] = theta_new, nu_new
+                theta[station, -1], mach[station, -1] = theta_new, mach_new
+                cplus[station, -1], cminus[station, -1] = self.kernel.invariants(
+                    theta_new, mach_new
+                )
                 plus_feet[-1] = plus_foot
             else:
                 theta[station, -1] = float(self.top.tangent_angle(x[station]))
@@ -402,9 +527,13 @@ class MOC2D:
                     theta[station, -1], mach_guess, y[station - 1],
                     k_cplus_previous, "C+"
                 )
-                nu[station, -1] = theta[station, -1] - k_plus
+                theta[station, -1], mach[station, -1] = self.kernel.state_from_wall(
+                    theta[station, -1], k_plus, "C+"
+                )
+                cplus[station, -1], cminus[station, -1] = self.kernel.invariants(
+                    theta[station, -1], mach[station, -1]
+                )
             minus_feet[-1] = np.nan
-            mach[station] = sup.Mach_PrandtlMeyer(nu[station], self.gamma)
             if np.any(mach[station] <= 1.0):
                 raise ValueError(f"solution ceases to be supersonic at station {station}")
 
@@ -431,11 +560,7 @@ class MOC2D:
             cplus_foot_y[station] = plus_feet
             cminus_foot_y[station] = minus_feet
 
-        # Recover thermodynamic variables from constant total pressure and
-        # temperature along the isentropic field, using inlet profiles.
-        p = pt0[0] / Is.PtPs_Mach(mach, self.gamma)
-        rt = rtt0[0] / Is.TtTs_Mach(mach, self.gamma)
-        rho = p / rt
+        rho, p = self.kernel.thermodynamic_fields(mach, pt0, rtt0, eta)
         return MOCResult(
             x, y, mach, theta, rho, p, cplus_foot_y, cminus_foot_y,
             crossings, self.geometry, self.gamma
