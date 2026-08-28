@@ -3,6 +3,92 @@
 import numpy as np
 
 
+class MOCProgressAnimator:
+    """Live display of completed MOC points and C+/C- marching segments.
+
+    The object is callable with the progress-callback signature accepted by
+    :meth:`aerokit.aero.MOC.MOC2D.solve`.  Matplotlib is imported only when an
+    animator is constructed, keeping it outside the numerical solver path.
+    """
+
+    def __init__(self, x, bottom, top, pause=0.01, point_skip=4, ax=None):
+        """Initialize the live plot.
+
+        ``point_skip`` displays one point out of every requested number on
+        each front.  It affects markers only: all C+/C- segments remain
+        visible and the numerical solution is unchanged.
+        """
+        from matplotlib import pyplot as plt
+        from matplotlib.collections import LineCollection
+
+        if not isinstance(point_skip, (int, np.integer)) or point_skip < 1:
+            raise ValueError("point_skip must be a positive integer")
+        self._plt = plt
+        self.pause = pause
+        self.point_skip = point_skip
+        if ax is None:
+            _, ax = plt.subplots()
+        self.ax = ax
+        x = np.asarray(x, dtype=float)
+        self.nstation = len(x)
+        ax.plot(x, bottom.ordinate(x), "k-", linewidth=1.5)
+        ax.plot(x, top.ordinate(x), "k-", linewidth=1.5)
+        self.points = ax.scatter([], [], s=8, color="0.15", zorder=3)
+        self.cplus = LineCollection(
+            [], colors="tab:red", linewidths=0.55, alpha=0.65,
+            label=r"$C^+$",
+        )
+        self.cminus = LineCollection(
+            [], colors="tab:blue", linewidths=0.55, alpha=0.65,
+            label=r"$C^-$",
+        )
+        ax.add_collection(self.cplus)
+        ax.add_collection(self.cminus)
+        ax.set(xlabel="x", ylabel="y", title="MOC front marching")
+        ax.set_xlim(x[0], x[-1])
+        wall_y = np.concatenate((bottom.ordinate(x), top.ordinate(x)))
+        margin = 0.03 * max(np.ptp(wall_y), 1.0)
+        ax.set_ylim(np.min(wall_y) - margin, np.max(wall_y) + margin)
+        ax.set_aspect("equal", adjustable="box")
+        ax.legend()
+        self._plus_segments = []
+        self._minus_segments = []
+
+    def __call__(self, station, x, y, cplus_foot_y, cminus_foot_y):
+        """Append one completed front to the live plot."""
+        point_indices = np.arange(0, y.shape[1], self.point_skip)
+        if point_indices[-1] != y.shape[1] - 1:
+            point_indices = np.append(point_indices, y.shape[1] - 1)
+        displayed_y = y[:, point_indices]
+        points_x = np.repeat(
+            np.asarray(x)[:, None], displayed_y.shape[1], axis=1
+        )
+        self.points.set_offsets(
+            np.column_stack((points_x.ravel(), displayed_y.ravel()))
+        )
+        if station > 0:
+            for feet, segments in (
+                (cplus_foot_y[station], self._plus_segments),
+                (cminus_foot_y[station], self._minus_segments),
+            ):
+                valid = np.isfinite(feet)
+                segments.extend(
+                    [(x[-2], foot), (x[-1], end)]
+                    for foot, end in zip(feet[valid], y[station, valid])
+                )
+            self.cplus.set_segments(self._plus_segments)
+            self.cminus.set_segments(self._minus_segments)
+        self.ax.set_title(
+            f"MOC front marching: station {station + 1}/{self.nstation}"
+        )
+        self.ax.figure.canvas.draw_idle()
+        if self.pause > 0.0:
+            self._plt.pause(self.pause)
+        else:
+            # Useful for noninteractive backends and frame-by-frame exporters.
+            self.ax.figure.canvas.draw()
+
+
 def characteristic_paths(result, family, station_skip=8, point_skip=4):
     """Reconstruct continuous characteristic paths by backtracking foot maps.
 

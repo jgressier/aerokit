@@ -6,6 +6,7 @@ lies downstream of the plotted domain.  A high solid top-wall solution is
 compared with a compact nonreflecting-boundary solution and simple-wave theory.
 """
 
+import argparse
 from pathlib import Path
 import sys
 
@@ -27,13 +28,13 @@ from _plot import plot_mach_field, plot_mesh
 
 
 MACH0 = 2.0
-AMPLITUDE = 0.05
+AMPLITUDE = 0.1
 WIDTH = 0.5
-X_MIN = -1.5
-X_MAX = 0.7
-HIGH_TOP_Y = 1.5
-SOFT_TOP_Y = 0.5
-CUT_X = 0.0
+X_MIN = -1.
+X_MAX = 1.
+HIGH_TOP_Y = 1.5 # far field with a "far" wall
+SOFT_TOP_Y = 0.5 # soft wall (non reflecting BC)
+CUT_X = 0.
 
 
 def bump_wall():
@@ -49,13 +50,26 @@ def bump_wall():
     return Wall(ordinate, angle, name="Gaussian bump")
 
 
-def solve_bump(top, npoint, nstation=221):
+def solve_bump(top, npoint, nstation=221, animate=False):
+    """Compute the bump flow, optionally displaying the MOC front march.
+
+    Parameters
+    ----------
+    top : Wall or NonReflectingBoundary
+        Upper boundary of the computational domain.
+    npoint, nstation : int
+        Numbers of transverse points and axial marching stations.
+    animate : bool or callable, optional
+        Passed to :meth:`MOC2D.solve`.  True displays computed points and the
+        actual C+/C- segments; a callable receives each completed front.
+    """
     x = np.linspace(X_MIN, X_MAX, nstation)
     wall = bump_wall()
     result = MOC2D(wall, top).solve(
         x,
         np.linspace(float(wall.ordinate(X_MIN)), float(top.ordinate(X_MIN)), npoint),
         State2DMach(Mach=MACH0),
+        animate=animate,
     )
     return result
 
@@ -68,10 +82,18 @@ def theoretical_solution():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--animate", action="store_true",
+        help="animate the compact bump solution as its MOC fronts are computed",
+    )
+    arguments = parser.parse_args()
+
     invariant = sup.PrandtlMeyer_Mach(MACH0)
     high = solve_bump(Wall.line(HIGH_TOP_Y, name="high top wall"), 161)
     compact = solve_bump(
-        NonReflectingBoundary.line(SOFT_TOP_Y, invariant), 81, nstation=441
+        NonReflectingBoundary.line(SOFT_TOP_Y, invariant), 81, nstation=441,
+        animate=arguments.animate,
     )
     theory = theoretical_solution()
     cut_bottom = float(bump_wall().ordinate(CUT_X))
@@ -84,7 +106,7 @@ if __name__ == "__main__":
         npoint=401, fields=("mach", "angle"),
     )
     theoretical_cut = theory.vertical_profile(CUT_X, compact_cut["y"])
-    print("Common C- invariant theta+nu:", theory.cminus_invariant)
+    print("Common C- invariant theta+omega:", theory.cminus_invariant)
     print("First theoretical C+ intersection x:", theory.first_intersection_x())
     print(
         "Compact-boundary maximum Mach error:",

@@ -112,6 +112,25 @@ def test_custom_invariant_kernel_is_used_by_marcher():
     assert kernel.trace_calls > 0
 
 
+def test_solve_animation_callback_receives_each_completed_front():
+    calls = []
+
+    def capture(station, x, y, cplus_feet, cminus_feet):
+        calls.append((station, x.copy(), y.copy(), cplus_feet, cminus_feet))
+
+    x = np.linspace(0.0, 0.1, 6)
+    MOC2D(Wall.line(0.0), Wall.line(1.0)).solve(
+        x, np.linspace(0.0, 1.0, 11), State2DMach(Mach=2.0),
+        animate=capture,
+    )
+    assert [call[0] for call in calls] == list(range(len(x)))
+    for station, x_completed, y_completed, plus_feet, minus_feet in calls:
+        assert x_completed.shape == (station + 1,)
+        assert y_completed.shape == (station + 1, 11)
+        assert plus_feet.shape == y_completed.shape
+        assert minus_feet.shape == y_completed.shape
+
+
 def test_line_and_mesh_interpolation_of_uniform_solution():
     result = MOC2D(Wall.line(0.0), Wall.line(1.0)).solve(
         np.linspace(0.0, 0.3, 31),
@@ -191,7 +210,7 @@ def test_planar_simple_wave_has_constant_invariant_and_straight_cplus():
     simple_wave = PlanarSimpleWave(
         wall, np.linspace(0.0, 0.5, 1001), State2DMach(Mach=2.0)
     )
-    assert simple_wave.wall_angle + simple_wave.wall_nu == pytest.approx(
+    assert simple_wave.wall_angle + simple_wave.wall_omega == pytest.approx(
         simple_wave.cminus_invariant
     )
     sample = 400

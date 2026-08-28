@@ -2,7 +2,7 @@
 
 The solver marches a structured front downstream from prescribed supersonic
 inlet data.  Planar flow uses the exact isentropic compatibility invariants
-``theta - nu`` on C+ and ``theta + nu`` on C-.  Axisymmetric flow adds the
+``theta - omega`` on C+ and ``theta + omega`` on C-.  Axisymmetric flow adds the
 standard radius source term with a predictor/corrector integration.
 
 Angles are expressed in degrees, consistently with :mod:`aerokit.aero.degree`.
@@ -63,7 +63,7 @@ class NonReflectingBoundary:
     """A permeable boundary prescribing the outgoing C- invariant.
 
     The boundary has a geometric ordinate used to truncate the computational
-    mesh, but it does not impose flow tangency.  Instead ``theta + nu`` is
+    mesh, but it does not impose flow tangency.  Instead ``theta + omega`` is
     prescribed, allowing the incoming C+ information to leave without a wall
     reflection.  ``invariant`` may be a scalar or a callable of ``x``.
     """
@@ -157,22 +157,22 @@ class IsentropicInvariantKernel(MOCInvariantKernel):
         self.tolerance = tolerance
 
     def invariants(self, theta, mach):
-        nu = sup.PrandtlMeyer_Mach(mach, self.gamma)
-        return theta - nu, theta + nu
+        omega = sup.PrandtlMeyer_Mach(mach, self.gamma)
+        return theta - omega, theta + omega
 
     def state_from_invariants(self, k_plus, k_minus):
         theta = 0.5 * (k_plus + k_minus)
-        nu = 0.5 * (k_minus - k_plus)
-        return theta, sup.Mach_PrandtlMeyer(nu, self.gamma)
+        omega = 0.5 * (k_minus - k_plus)
+        return theta, sup.Mach_PrandtlMeyer(omega, self.gamma)
 
     def state_from_wall(self, theta, invariant, family):
         if family == "C-":
-            nu = invariant - theta
+            omega = invariant - theta
         elif family == "C+":
-            nu = theta - invariant
+            omega = theta - invariant
         else:
             raise ValueError("family must be 'C+' or 'C-'")
-        return theta, sup.Mach_PrandtlMeyer(nu, self.gamma)
+        return theta, sup.Mach_PrandtlMeyer(omega, self.gamma)
 
     def characteristic_angle(self, theta, mach, family):
         mu = deg.asin(1.0 / mach)
@@ -378,7 +378,7 @@ class MOC2D:
         )
         return value, foot
 
-    def solve(self, x, inlet_y, inlet_state, check=True):
+    def solve(self, x, inlet_y, inlet_state, check=True, animate=False):
         """March inlet data through the requested axial stations.
 
         Parameters
@@ -394,6 +394,14 @@ class MOC2D:
             If true (default), require uniform inlet stagnation pressure and
             stagnation temperature.  Set false for nonuniform inlet totals or
             when a replacement kernel provides the appropriate physics.
+        animate : bool or callable, optional
+            If true, show the points and actual C+/C- segments as each front
+            is completed.  The built-in animator displays one point in four
+            by default so the characteristic mesh remains visible; this does
+            not alter the computed mesh.  Matplotlib is loaded only in this
+            mode.  A custom callback may instead be supplied; after each front it receives
+            ``(station, x_completed, y_completed, cplus_foot_y_completed,
+            cminus_foot_y_completed)``.  The default is false.
 
         Returns
         -------
@@ -432,6 +440,18 @@ class MOC2D:
         cplus_foot_y = np.full_like(y, np.nan)
         cminus_foot_y = np.full_like(y, np.nan)
         crossings = []
+
+        if animate is True:
+            from aerokit.aero.plot.moc import MOCProgressAnimator
+            progress = MOCProgressAnimator(x, self.bottom, self.top)
+        elif animate is False or animate is None:
+            progress = None
+        elif callable(animate):
+            progress = animate
+        else:
+            raise TypeError("animate must be a boolean or a callable")
+        if progress is not None:
+            progress(0, x[:1], y[:1], cplus_foot_y[:1], cminus_foot_y[:1])
 
         for station in range(1, nstation):
             y_bottom = float(self.bottom.ordinate(x[station]))
@@ -559,6 +579,12 @@ class MOC2D:
                     raise CharacteristicIntersectionError(strip_crossings)
             cplus_foot_y[station] = plus_feet
             cminus_foot_y[station] = minus_feet
+            if progress is not None:
+                progress(
+                    station, x[:station + 1], y[:station + 1],
+                    cplus_foot_y[:station + 1],
+                    cminus_foot_y[:station + 1],
+                )
 
         rho, p = self.kernel.thermodynamic_fields(mach, pt0, rtt0, eta)
         return MOCResult(
