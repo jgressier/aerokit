@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from matplotlib import pyplot as plt
 
 from aerokit.aero import MassFlow
 from aerokit.aero import Supersonic as sup
@@ -15,7 +16,14 @@ from aerokit.aero.MOC import (
     interpolate_mesh,
 )
 from aerokit.aero.model2D import State2DMach
-from aerokit.aero.plot.moc import characteristic_paths
+from aerokit.aero.plot.moc import (
+    CharacteristicFlow,
+    SimpleWaveFlow,
+    characteristic_paths,
+    integrate_path,
+    plot_path,
+    plot_simple_wave,
+)
 from aerokit.aero.simplewave import PlanarSimpleWave
 
 
@@ -224,6 +232,48 @@ def test_planar_simple_wave_has_constant_invariant_and_straight_cplus():
     assert profile["mach"][0] == pytest.approx(
         simple_wave.wall_mach[sample], rel=2.0e-4
     )
+
+
+def test_plot_simple_wave_draws_only_downstream_rays():
+    simple_wave = PlanarSimpleWave(
+        Wall.line(0.0), np.linspace(0.0, 1.0, 6), State2DMach(Mach=2.0)
+    )
+    figure, ax = plt.subplots()
+    collection = plot_simple_wave(ax, simple_wave, 0.5)
+    try:
+        assert len(collection.get_segments()) == 3
+        assert collection in ax.collections
+    finally:
+        plt.close(figure)
+
+
+def test_flow_template_integrates_and_plots_uniform_paths():
+    class UniformFlow(CharacteristicFlow):
+        def directions(self, x, y):
+            return {"streamline": 0.0, "C+": 30.0, "C-": -30.0}
+
+    flow = UniformFlow()
+    x, y = integrate_path(flow, (1.0, 2.0), "streamline", (-1.0, 2.0))
+    assert x[[0, -1]] == pytest.approx([0.0, 3.0])
+    assert y == pytest.approx(2.0)
+
+    figure, ax = plt.subplots()
+    try:
+        line = plot_path(ax, flow, (0.0, 0.0), "C+", (0.0, 1.0))
+        assert line.axes is ax
+        assert line.get_ydata()[-1] == pytest.approx(0.5)
+    finally:
+        plt.close(figure)
+
+
+def test_simple_wave_flow_provides_all_path_directions():
+    wave = PlanarSimpleWave(
+        Wall.line(0.0), np.linspace(0.0, 1.0, 11), State2DMach(Mach=2.0)
+    )
+    directions = SimpleWaveFlow(wave)(0.5, 0.2)
+    assert directions["streamline"] == pytest.approx(0.0)
+    assert directions["C+"] == pytest.approx(30.0)
+    assert directions["C-"] == pytest.approx(-30.0)
 
 
 def test_reconstructed_uniform_characteristics_have_mach_line_slopes():

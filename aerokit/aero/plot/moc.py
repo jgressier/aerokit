@@ -2,6 +2,149 @@
 
 import numpy as np
 
+from aerokit.aero import degree as deg
+from aerokit.aero.plot.defaultstyle import sty_carac, sty_flow
+
+
+class CharacteristicFlow:
+    """Template for a 2-D flow direction field used to trace paths.
+
+    Subclasses implement :meth:`directions` and return a mapping containing
+    the angles, in degrees, of ``"streamline"``, ``"C+"``, and ``"C-"`` at
+    a physical point.  Instances are callable so they can be passed directly
+    to :func:`integrate_path` and :func:`plot_path`.
+    """
+
+    def directions(self, x, y):
+        """Return path angles at ``(x, y)`` in degrees."""
+        raise NotImplementedError
+
+    def __call__(self, x, y):
+        return self.directions(x, y)
+
+
+class SimpleWaveFlow(CharacteristicFlow):
+    """Direction field backed by a planar analytic simple wave."""
+
+    def __init__(self, wave, strict=False):
+        self.wave = wave
+        self.strict = strict
+
+    def directions(self, x, y):
+        state = self.wave.vertical_profile(
+            x, np.asarray([y], dtype=float), strict=self.strict
+        )
+        mach = state["mach"][0]
+        theta = state["angle"][0]
+        mu = deg.asin(1.0 / mach)
+        return {
+            "streamline": theta,
+            "C+": theta + mu,
+            "C-": theta - mu,
+        }
+
+
+def _path_angle(flow, x, y, family):
+    directions = flow(x, y)
+    key = "streamline" if family == "ang" else family
+    if key not in ("streamline", "C+", "C-"):
+        raise ValueError("family must be 'streamline', 'ang', 'C+', or 'C-'")
+    try:
+        return directions[key]
+    except KeyError as error:
+        raise KeyError(f"flow direction field does not define {key!r}") from error
+
+
+def integrate_path(flow, start, family="streamline", s_range=(0.0, 1.0),
+                   npoint=100):
+    """Integrate a streamline or characteristic through ``start``.
+
+    ``flow`` may be a :class:`CharacteristicFlow` or any callable accepting
+    ``(x, y)`` and returning the same direction mapping.  ``s_range`` gives
+    signed distances from the starting point and must bracket zero.  A
+    midpoint (second-order Runge--Kutta) step is used in both directions.
+    """
+    if not isinstance(npoint, (int, np.integer)) or npoint < 1:
+        raise ValueError("npoint must be a positive integer")
+    start = np.asarray(start, dtype=float)
+    if start.shape != (2,):
+        raise ValueError("start must be an (x, y) coordinate pair")
+    smin, smax = map(float, s_range)
+    if smin > 0.0 or smax < 0.0 or smax <= smin:
+        raise ValueError("s_range must increase and bracket zero")
+
+    nforward = int(npoint * smax / (smax - smin))
+    nbackward = npoint - nforward
+    x_path = np.empty(npoint + 1)
+    y_path = np.empty(npoint + 1)
+    x_path[nbackward], y_path[nbackward] = start
+
+    def advance(x, y, ds):
+        angle = _path_angle(flow, x, y, family)
+        xmid = x + 0.5 * ds * deg.cos(angle)
+        ymid = y + 0.5 * ds * deg.sin(angle)
+        angle = _path_angle(flow, xmid, ymid, family)
+        return x + ds * deg.cos(angle), y + ds * deg.sin(angle)
+
+    x, y = start
+    if nbackward:
+        ds = smin / nbackward
+        for index in range(nbackward):
+            x, y = advance(x, y, ds)
+            output = nbackward - index - 1
+            x_path[output], y_path[output] = x, y
+
+    x, y = start
+    if nforward:
+        ds = smax / nforward
+        for index in range(nforward):
+            x, y = advance(x, y, ds)
+            output = nbackward + index + 1
+            x_path[output], y_path[output] = x, y
+    return x_path, y_path
+
+
+def plot_path(ax, flow, start, family="streamline", s_range=(0.0, 1.0),
+              npoint=100, **style):
+    """Integrate and draw one streamline or characteristic path."""
+    x, y = integrate_path(flow, start, family, s_range, npoint)
+    default = sty_flow if family in ("streamline", "ang") else sty_carac
+    line, = ax.plot(x, y, **{**default, **style})
+    return line
+
+
+def plot_simple_wave(ax, wave, x_end, **style):
+    """Draw the straight C+ rays of a planar simple wave.
+
+    ``wave`` is normally an
+    :class:`aerokit.aero.simplewave.PlanarSimpleWave`.  The function uses the
+    package characteristic style by default and returns the Matplotlib line
+    collection, so notebooks do not need to loop over individual rays.
+    """
+    from matplotlib.collections import LineCollection
+
+    x0, y0, x1, y1 = wave.rays(x_end)
+    x1 = np.broadcast_to(x1, np.shape(y1))
+    downstream = x1 >= x0
+    segments = np.stack(
+        (
+            np.column_stack((x0[downstream], y0[downstream])),
+            np.column_stack((x1[downstream], y1[downstream])),
+        ),
+        axis=1,
+    )
+    line_style = {**sty_carac, **style}
+    # LineCollection uses plural property names for these two common styles.
+    color = line_style.pop("color", None)
+    if "colors" not in line_style:
+        line_style["colors"] = color
+    linewidth = line_style.pop("linewidth", None)
+    if "linewidths" not in line_style:
+        line_style["linewidths"] = linewidth
+    collection = LineCollection(segments, **line_style)
+    ax.add_collection(collection)
+    return collection
+
 
 class MOCProgressAnimator:
     """Live display of completed MOC points and C+/C- marching segments.
