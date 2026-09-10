@@ -35,6 +35,17 @@ Python packages for compressible flow computations
 
 Documentation is available on [readthedocs](https://aerokit.readthedocs.io/en/latest/). More examples are available in the repository.
 
+To create a local virtual environment, install the package and documentation
+dependencies, and build the MkDocs site:
+
+```bash
+make docs
+```
+
+The generated documentation is written to `site/`. Use `make serve-docs` for
+the MkDocs development server, or run `make help` to list the available
+targets.
+
 ### Requirements
 
 * `numpy`, `scipy`

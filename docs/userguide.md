@@ -17,6 +17,19 @@ Most implemented functions use normalized properties.
 - `model2D`: 2D compressible states represented with either velocity components or Mach number and angle (suitable for supersonic flows)
 - `unsteady1D`: extended class for 1D unsteady computations
 
+## `aerokit.moc` package
+
+`aerokit.moc` provides steady two-dimensional method-of-characteristics tools
+for supersonic flow. It includes planar and axisymmetric front-marching
+solvers, solid and non-reflecting boundaries, characteristic-intersection
+diagnostics, analytic planar simple waves, interpolation, and plotting tools.
+
+See the [MOC guide](userguide/moc.md) for the main classes and the assumptions
+of the current implementation. The examples cover an [analytic simple
+wave](examples/moc.simple-wave.ipynb), a [centered Prandtl--Meyer
+expansion](examples/moc.prandtl-meyer.ipynb), and a [slowly varying
+nozzle](examples/moc.nozzle.ipynb).
+
 ## `aerokit.instance` module
 
 - `riemann`: solution for generalized Riemann problems (shock tube)

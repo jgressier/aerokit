@@ -12,6 +12,7 @@ __pycache__/
 
 # pyenv
 .python-version
+.venv/
 
 # Unit test / coverage reports
 build/
