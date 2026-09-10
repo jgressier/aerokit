@@ -10,7 +10,7 @@ repository_root = Path(__file__).resolve().parents[3]
 if str(repository_root) not in sys.path:
     sys.path.insert(0, str(repository_root))
 
-from aerokit.aero.MOC import MOC2D, Wall
+from aerokit.moc import MOC2D, Wall
 from aerokit.aero.model2D import State2DMach
 from _plot import plot_mach_field, plot_mesh
 

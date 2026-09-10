@@ -221,7 +221,7 @@ computed points or alter the solution.
 ```python
 import numpy as np
 
-from aerokit.aero.MOC import MOC2D, Wall
+from aerokit.moc import MOC2D, Wall
 from aerokit.aero.model2D import State2DMach
 
 x = np.linspace(0.0, 1.0, 101)       # Nx axial fronts

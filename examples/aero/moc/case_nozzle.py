@@ -12,7 +12,7 @@ if str(repository_root) not in sys.path:
 
 from aerokit.aero import MassFlow
 from aerokit.aero import degree as deg
-from aerokit.aero.MOC import MOC2D, Wall
+from aerokit.moc import MOC2D, Wall
 from aerokit.aero.model2D import State2DMach
 from _plot import plot_mach_field, plot_mesh
 

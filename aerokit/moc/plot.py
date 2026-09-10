@@ -5,6 +5,17 @@ import numpy as np
 from aerokit.aero import degree as deg
 from aerokit.aero.plot.defaultstyle import sty_carac, sty_flow
 
+__all__ = [
+    "CharacteristicFlow",
+    "MOCProgressAnimator",
+    "SimpleWaveFlow",
+    "characteristic_paths",
+    "integrate_path",
+    "plot_characteristic_mesh",
+    "plot_path",
+    "plot_simple_wave",
+]
+
 
 class CharacteristicFlow:
     """Template for a 2-D flow direction field used to trace paths.
@@ -117,7 +128,7 @@ def plot_simple_wave(ax, wave, x_end, **style):
     """Draw the straight C+ rays of a planar simple wave.
 
     ``wave`` is normally an
-    :class:`aerokit.aero.simplewave.PlanarSimpleWave`.  The function uses the
+    :class:`aerokit.moc.PlanarSimpleWave`.  The function uses the
     package characteristic style by default and returns the Matplotlib line
     collection, so notebooks do not need to loop over individual rays.
     """
@@ -150,7 +161,7 @@ class MOCProgressAnimator:
     """Live display of completed MOC points and C+/C- marching segments.
 
     The object is callable with the progress-callback signature accepted by
-    :meth:`aerokit.aero.MOC.MOC2D.solve`.  Matplotlib is imported only when an
+    :meth:`aerokit.moc.MOC2D.solve`.  Matplotlib is imported only when an
     animator is constructed, keeping it outside the numerical solver path.
     """
 
@@ -289,7 +300,7 @@ def plot_characteristic_mesh(ax, result, station_skip=1, point_skip=1,
     ax:
         Matplotlib axes receiving the characteristic segments.
     result:
-        An :class:`aerokit.aero.MOC.MOCResult` instance.
+        An :class:`aerokit.moc.MOCResult` instance.
     station_skip, point_skip:
         Sampling strides used to keep dense meshes legible.
     linewidth, alpha:

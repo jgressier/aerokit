@@ -5,18 +5,19 @@ from matplotlib import pyplot as plt
 from aerokit.aero import MassFlow
 from aerokit.aero import Supersonic as sup
 from aerokit.aero import degree as deg
-from aerokit.aero.MOC import (
+from aerokit.moc import (
     IsentropicInvariantKernel,
     MOC2D,
     MOC2DAxi,
     NonReflectingBoundary,
+    PlanarSimpleWave,
     Wall,
     characteristic_crossings,
     interpolate_line,
     interpolate_mesh,
 )
 from aerokit.aero.model2D import State2DMach
-from aerokit.aero.plot.moc import (
+from aerokit.moc.plot import (
     CharacteristicFlow,
     SimpleWaveFlow,
     characteristic_paths,
@@ -24,7 +25,6 @@ from aerokit.aero.plot.moc import (
     plot_path,
     plot_simple_wave,
 )
-from aerokit.aero.simplewave import PlanarSimpleWave
 
 
 def test_uniform_planar_channel_is_exact():

@@ -3,7 +3,7 @@
 import matplotlib.pyplot as plt
 import numpy as np
 
-from aerokit.aero.plot.moc import plot_characteristic_mesh
+from aerokit.moc.plot import plot_characteristic_mesh
 
 
 def plot_mach_field(ax, result, title):

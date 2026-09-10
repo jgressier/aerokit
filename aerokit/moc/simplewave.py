@@ -10,6 +10,12 @@ from aerokit.aero import Supersonic as sup
 from aerokit.aero import degree as deg
 from aerokit.aero.model2D import State2DMach
 
+__all__ = [
+    "PlanarSimpleWave",
+    "SimpleWaveIntersectionError",
+    "WallLike",
+]
+
 
 class SimpleWaveIntersectionError(RuntimeError):
     """Raised when the straight C+ rays cease to define a single-valued flow."""
@@ -36,9 +42,9 @@ class PlanarSimpleWave:
 
     Parameters
     ----------
-    wall : aerokit.aero.MOC.Wall or wall-like object
+    wall : aerokit.moc.Wall or wall-like object
         Description of the lower wall generating the simple wave.  A
-        :class:`~aerokit.aero.MOC.Wall` is the standard implementation, but
+        :class:`~aerokit.moc.Wall` is the standard implementation, but
         any object providing both of the following methods is accepted:
 
         ``ordinate(x)``
@@ -58,7 +64,7 @@ class PlanarSimpleWave:
                 angle=lambda x: deg.atan(-0.04 * np.asarray(x)),
             )
 
-        When using :class:`~aerokit.aero.MOC.Wall`, ``angle`` may be omitted;
+        When using :class:`~aerokit.moc.Wall`, ``angle`` may be omitted;
         its ``tangent_angle`` method then estimates the derivative of
         ``ordinate`` numerically.
     wall_x : array_like

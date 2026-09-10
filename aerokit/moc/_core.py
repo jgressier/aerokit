@@ -442,7 +442,7 @@ class MOC2D:
         crossings = []
 
         if animate is True:
-            from aerokit.aero.plot.moc import MOCProgressAnimator
+            from aerokit.moc.plot import MOCProgressAnimator
             progress = MOCProgressAnimator(x, self.bottom, self.top)
         elif animate is False or animate is None:
             progress = None
