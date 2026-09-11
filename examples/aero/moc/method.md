@@ -8,12 +8,11 @@ shocks. A detected crossing of characteristics indicates that the continuous
 solution is becoming multivalued and that shock fitting or another model is
 needed.
 
-The implementation is a **structured front-marching method of
-characteristics**. It is not the classical construction in which every mesh
-node is placed at the exact intersection of one C+ and one C− characteristic.
-Instead, the user prescribes axial stations, the solver places a transverse
-front at every station, and characteristic data are traced back and
-interpolated from the preceding front.
+The implementation separates the physical compatibility kernel from two
+geometric marching kernels. `VerticalFront` places points on prescribed axial
+stations and interpolates characteristic data from the preceding front.
+`CharacNet` instead places downstream points at direct C+ and C− intersections
+and determines their streamwise positions as part of the solution.
 
 ## Planar compatibility relations
 
@@ -45,7 +44,7 @@ In axisymmetric flow, `K+` and `K-` are not constant: the kernel adds the
 radius source term integrated over each marching segment. The symmetry axis
 is treated as a zero-angle bottom wall.
 
-## Discrete mesh
+## `VerticalFront` discrete mesh
 
 Let:
 
@@ -72,7 +71,7 @@ The solution arrays have shape `(Nx, Ny)`. The method stores `x`, `y`, Mach
 number, flow angle, density, pressure, and both characteristic-foot maps, so
 memory use is proportional to `Nx * Ny`.
 
-## March from one front to the next
+## `VerticalFront` march from one front to the next
 
 Suppose front `i-1` is known. For a trial state `(theta, M)` at point
 `(x[i], y[i,j])`, the local C+ or C− direction is used to trace a straight
@@ -101,6 +100,29 @@ converge raises an error rather than silently accepting an inconsistent foot.
 The characteristic foot must remain inside the preceding front. If it does
 not, the axial step is too large for the prescribed fronts or the boundary
 configuration, and the solver asks for a smaller `x` spacing.
+
+## `CharacNet` natural mesh
+
+`CharacNet` does not receive prescribed axial stations. Starting from an inlet
+front with `N` points, it first computes the `N-1` direct intersections of C+
+and C− characteristics from adjacent points. The following front again has
+`N` points: its interior points intersect adjacent characteristics from the
+staggered front, while its endpoints intersect the incoming characteristic
+with each wall and apply tangency. Mean endpoint and destination directions
+are iterated together with the new state.
+
+The solve argument is `nfront`, and both `result.x` and `result.y` have shape
+`(nfront, npoint)`. Interior-only fronts store `NaN` in their unused final
+entry. The streamwise half-step is initially set by the transverse point
+spacing and the Mach angle. Since a natural front can become strongly
+distorted, continuation stops if an intersection no longer advances downstream
+or if the transverse ordering folds. Continuing past that point requires a new
+front topology or remeshing.
+
+Equal point indices are not streamlines in either marcher. Transporting a
+nonuniform stagnation or entropy profile through `CharacNet` therefore needs a
+separate streamline interpolation model; the standard isentropic examples use
+uniform inlet total conditions.
 
 ## Boundary points
 
@@ -166,7 +188,7 @@ points using `interpolate_mesh`.
 | --- | ---: | ---: | --- |
 | Uniform channel | 101 | 81 | Exact preservation test |
 | Smooth expansion | 41/81/161 | 61/121/241 | Three-grid convergence study |
-| Slowly varying nozzle | 201 | 81 | Comparison with quasi-1D theory |
+| Slowly varying nozzle | 401 | 81 | Comparison with quasi-1D theory |
 | Bump, high top wall | 221 | 161 | Distant-wall reference |
 | Bump, nonreflecting top | 441 | 81 | Compact simple-wave domain |
 
@@ -221,7 +243,7 @@ computed points or alter the solution.
 ```python
 import numpy as np
 
-from aerokit.moc import MOC2D, Wall
+from aerokit.moc import MOC2D, VerticalFront, Wall
 from aerokit.aero.model2D import State2DMach
 
 x = np.linspace(0.0, 1.0, 101)       # Nx axial fronts
@@ -230,6 +252,7 @@ inlet_y = np.linspace(0.0, 1.0, 81)  # Ny points per front
 solver = MOC2D(
     bottom=Wall.line(0.0),
     top=Wall.line(1.0),
+    marcher=VerticalFront(),
     intersection_policy="record",
 )
 result = solver.solve(
@@ -240,5 +263,5 @@ result = solver.solve(
 )
 ```
 
-The reusable implementation is in `aerokit/aero/MOC.py`; characteristic
-plotting and live animation are in `aerokit/aero/plot/moc.py`.
+The reusable implementation is in `aerokit/moc`; characteristic plotting and
+live animation are in `aerokit/moc/plot.py`.

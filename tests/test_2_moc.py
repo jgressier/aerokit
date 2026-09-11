@@ -6,12 +6,14 @@ from aerokit.aero import MassFlow
 from aerokit.aero import Supersonic as sup
 from aerokit.aero import degree as deg
 from aerokit.moc import (
+    CharacNet,
     IsentropicInvariantKernel,
     MOC2D,
     MOC2DAxi,
     NonReflectingBoundary,
     PlanarSimpleWave,
     Wall,
+    VerticalFront,
     characteristic_crossings,
     interpolate_line,
     interpolate_mesh,
@@ -22,6 +24,7 @@ from aerokit.moc.plot import (
     SimpleWaveFlow,
     characteristic_paths,
     integrate_path,
+    plot_characteristic_mesh,
     plot_path,
     plot_simple_wave,
 )
@@ -37,6 +40,70 @@ def test_uniform_planar_channel_is_exact():
     assert result.angle == pytest.approx(0.0, abs=2.0e-11)
     assert result.p == pytest.approx(1.0, abs=2.0e-11)
     assert not result.crossings
+
+
+def test_vertical_front_is_the_default_marcher():
+    solver = MOC2D(Wall.line(0.0), Wall.line(1.0))
+    assert isinstance(solver.marcher, VerticalFront)
+
+
+def test_characteristic_net_uniform_channel_is_exact():
+    inlet_y = np.linspace(0.0, 1.0, 11)
+    result = MOC2D(
+        Wall.line(0.0), Wall.line(1.0), marcher=CharacNet()
+    ).solve(5, inlet_y, State2DMach(Mach=2.0))
+
+    expected_dx = 0.5 * (inlet_y[1] - inlet_y[0]) / deg.tan(deg.asin(0.5))
+    assert result.x.shape == result.y.shape == (5, 11)
+    for front in range(5):
+        nvalid = 11 if front % 2 == 0 else 10
+        expected_y = (
+            inlet_y if front % 2 == 0
+            else 0.5 * (inlet_y[:-1] + inlet_y[1:])
+        )
+        assert result.x[front, :nvalid] == pytest.approx(front * expected_dx)
+        assert result.y[front, :nvalid] == pytest.approx(expected_y)
+        assert result.mach[front, :nvalid] == pytest.approx(2.0)
+        assert result.angle[front, :nvalid] == pytest.approx(0.0)
+    assert np.all(np.isnan(result.x[1::2, -1]))
+    assert not result.crossings
+
+
+def test_characteristic_net_imposes_wall_state():
+    turn = -2.0
+    result = MOC2D(
+        Wall.line(0.0, turn), Wall.line(1.0), marcher=CharacNet()
+    ).solve(4, np.linspace(0.0, 1.0, 21), State2DMach(Mach=2.0))
+    exact_mach = sup.Mach_PrandtlMeyer(
+        sup.PrandtlMeyer_Mach(2.0) + abs(turn)
+    )
+    assert result.angle[2::2, 0] == pytest.approx(turn)
+    assert result.mach[2::2, 0] == pytest.approx(exact_mach)
+
+
+def test_characteristic_net_result_can_be_interpolated_and_plotted():
+    result = MOC2D(
+        Wall.line(0.0), Wall.line(1.0), marcher=CharacNet()
+    ).solve(5, np.linspace(0.0, 1.0, 11), State2DMach(Mach=2.0))
+    values = interpolate_mesh(result, 0.2, 0.5, fields=("mach", "angle"))
+    assert values["mach"] == pytest.approx(2.0)
+    assert values["angle"] == pytest.approx(0.0)
+
+    figure, ax = plt.subplots()
+    plot_characteristic_mesh(ax, result, point_skip=2)
+    assert ax.lines
+    plt.close(figure)
+
+
+def test_characteristic_net_requires_a_front_count():
+    solver = MOC2D(
+        Wall.line(0.0), Wall.line(1.0), marcher=CharacNet()
+    )
+    with pytest.raises(ValueError, match="nfront"):
+        solver.solve(
+            np.linspace(0.0, 1.0, 5), np.linspace(0.0, 1.0, 11),
+            State2DMach(Mach=2.0),
+        )
 
 
 def test_centered_expansion_matches_prandtl_meyer_wall_state():

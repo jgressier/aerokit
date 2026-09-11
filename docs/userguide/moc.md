@@ -26,11 +26,11 @@ $C^-$ compatibility invariant $\theta+\omega$.
 
 ### Solvers and results
 
-`MOC2D` marches a planar structured front between two boundaries. `MOC2DAxi`
-uses the corresponding axisymmetric compatibility source terms and supplies a
-symmetry axis by default. Both return an `MOCResult` containing the coordinates,
-Mach number, flow angle, density, pressure, characteristic feet, and detected
-same-family crossings.
+`MOC2D` defines a planar domain, its physical compatibility kernel, and its
+geometric marching strategy. `MOC2DAxi` uses the corresponding axisymmetric
+compatibility source terms and supplies a symmetry axis by default. Both return
+an `MOCResult` containing the coordinates, Mach number, flow angle, density,
+pressure, characteristic feet, and detected same-family crossings.
 
 ```python
 import numpy as np
@@ -44,6 +44,39 @@ result = MOC2D(Wall.line(0.0), Wall.line(1.0)).solve(
     x, inlet_y, State2DMach(Mach=2.0)
 )
 ```
+
+### Marching strategies
+
+`VerticalFront` is the default. It imposes the points on prescribed vertical
+stations and interpolates the two characteristic feet on the previous front.
+Passing it explicitly can make a comparison unambiguous:
+
+```python
+from aerokit.moc import MOC2D, VerticalFront
+
+solver = MOC2D(bottom, top, marcher=VerticalFront())
+result = solver.solve(x, inlet_y, inlet_state)
+```
+
+`CharacNet` instead places every downstream point at the direct intersection
+of an incoming $C^+$ and $C^-$ characteristic. Its first solve argument is the
+number of fronts rather than an array of prescribed locations:
+
+```python
+from aerokit.moc import CharacNet, MOC2D
+
+solver = MOC2D(bottom, top, marcher=CharacNet(x0=0.0))
+result = solver.solve(80, inlet_y, inlet_state)
+```
+
+The net uses staggered fronts: boundary-inclusive fronts contain $N$ points,
+while the intervening fronts contain the $N-1$ intersections of adjacent
+characteristics. The unused final array entry is `NaN`. The natural net
+generally has a different streamwise coordinate at every point, so `result.x`
+is two-dimensional. `result.x_grid` provides a common coordinate interface for
+both marchers. A `CharacNet` front can eventually fold or fail to advance in a
+strongly distorted flow; this is a topological limitation of continuing the
+same front, not a request for a smaller prescribed axial step.
 
 `interpolate_mesh` evaluates result fields at arbitrary physical coordinates,
 while `interpolate_line` samples a prescribed segment. Points outside the
@@ -63,7 +96,8 @@ where $\omega$ is the Prandtl--Meyer angle. In axisymmetric flow, source terms
 are integrated along the characteristic segments.
 
 This separation allows future kernels to introduce differential or integral
-compatibility relations without changing the front-marching algorithm.
+compatibility relations independently of the selected `VerticalFront` or
+`CharacNet` geometric marcher.
 
 ### Analytic simple waves
 
@@ -87,11 +121,13 @@ Importing `aerokit.moc` itself does not import Matplotlib.
 
 ## Numerical guidance
 
-Axial spacing must be small enough that every backward-traced characteristic
-foot remains on the previous front. Use `intersection_policy="raise"` while
-developing a case when a smooth solution must be guaranteed. Use `"record"`
-to retain crossing diagnostics or `"ignore"` when they are unnecessary and
-performance is more important.
+With `VerticalFront`, axial spacing must be small enough that every
+backward-traced characteristic foot remains on the previous front. With
+`CharacNet`, transverse inlet spacing determines the initial streamwise step;
+increase the requested front count to extend the solution downstream. Use
+`intersection_policy="raise"` while developing a case when a smooth solution
+must be guaranteed. Use `"record"` to retain crossing diagnostics or
+`"ignore"` when they are unnecessary and performance is more important.
 
 The current thermodynamic reconstruction assumes uniform inlet stagnation
 conditions. Shocks, entropy layers, fitted free boundaries, and rotational

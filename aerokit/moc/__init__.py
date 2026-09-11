@@ -13,6 +13,7 @@ from .diagnostics import (
     characteristic_crossings,
 )
 from .kernel import IsentropicInvariantKernel, MOCInvariantKernel
+from .marching import CharacNet, VerticalFront
 from .result import MOCResult, interpolate_line, interpolate_mesh
 from .simplewave import PlanarSimpleWave, SimpleWaveIntersectionError, WallLike
 from .solver import MOC2D, MOC2DAxi
@@ -20,6 +21,7 @@ from .solver import MOC2D, MOC2DAxi
 __all__ = [
     "CharacteristicCrossing",
     "CharacteristicIntersectionError",
+    "CharacNet",
     "IsentropicInvariantKernel",
     "MOC2D",
     "MOC2DAxi",
@@ -30,6 +32,7 @@ __all__ = [
     "SimpleWaveIntersectionError",
     "Wall",
     "WallLike",
+    "VerticalFront",
     "characteristic_crossings",
     "interpolate_line",
     "interpolate_mesh",

@@ -253,22 +253,26 @@ def characteristic_paths(result, family, station_skip=8, point_skip=4):
     if family not in ("C+", "C-"):
         raise ValueError("family must be 'C+' or 'C-'")
     feet = result.cplus_foot_y if family == "C+" else result.cminus_foot_y
+    x_grid = result.x_grid
     nstation, npoint = result.y.shape
+    outlet_points = np.flatnonzero(
+        np.isfinite(x_grid[-1]) & np.isfinite(result.y[-1])
+    )
     seeds = [
-        (nstation - 1, point)
-        for point in range(0, npoint, point_skip)
+        (nstation - 1, point) for point in outlet_points[::point_skip]
     ]
-    if seeds[-1][1] != npoint - 1:
-        seeds.append((nstation - 1, npoint - 1))
+    if seeds and seeds[-1][1] != outlet_points[-1]:
+        seeds.append((nstation - 1, outlet_points[-1]))
     boundary_point = npoint - 1 if family == "C+" else 0
     seeds.extend(
         (station, boundary_point)
         for station in range(station_skip, nstation, station_skip)
+        if np.isfinite(x_grid[station, boundary_point])
     )
 
     paths = []
     for station, point in dict.fromkeys(seeds):
-        x_path = [result.x[station]]
+        x_path = [x_grid[station, point]]
         y_path = [result.y[station, point]]
         current_y = y_path[0]
         for current_station in range(station, 0, -1):
@@ -283,7 +287,16 @@ def characteristic_paths(result, family, station_skip=8, point_skip=4):
             previous_y = np.interp(
                 current_y, front_y, feet[current_station, valid]
             )
-            x_path.append(result.x[current_station - 1])
+            previous_valid = (
+                np.isfinite(result.y[current_station - 1])
+                & np.isfinite(x_grid[current_station - 1])
+            )
+            previous_x = np.interp(
+                previous_y,
+                result.y[current_station - 1, previous_valid],
+                x_grid[current_station - 1, previous_valid],
+            )
+            x_path.append(previous_x)
             y_path.append(previous_y)
             current_y = previous_y
         if len(x_path) > 1:
