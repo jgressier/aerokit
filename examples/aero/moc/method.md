@@ -111,13 +111,15 @@ staggered front, while its endpoints intersect the incoming characteristic
 with each wall and apply tangency. Mean endpoint and destination directions
 are iterated together with the new state.
 
-The solve argument is `nfront`, and both `result.x` and `result.y` have shape
-`(nfront, npoint)`. Interior-only fronts store `NaN` in their unused final
-entry. The streamwise half-step is initially set by the transverse point
-spacing and the Mach angle. Since a natural front can become strongly
-distorted, continuation stops if an intersection no longer advances downstream
-or if the transverse ordering folds. Continuing past that point requires a new
-front topology or remeshing.
+The solve argument is the maximum `nfront`. By default, both `result.x` and
+`result.y` have shape `(nfront, npoint)`. With `CharacNet(x_stop=...)`, marching
+instead returns after the first boundary-inclusive front lying wholly beyond
+that coordinate. Interior-only fronts store `NaN` in their unused final entry.
+The streamwise half-step is initially set by the transverse point spacing and
+the Mach angle. Since a natural front can become strongly distorted,
+continuation stops if an intersection no longer advances downstream or if the
+transverse ordering folds. Continuing past that point requires a new front
+topology or remeshing.
 
 Equal point indices are not streamlines in either marcher. Transporting a
 nonuniform stagnation or entropy profile through `CharacNet` therefore needs a

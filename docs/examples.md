@@ -17,5 +17,5 @@
 
 ## Specific flow case and solution
 
-- [`supersonic profile`](examples/supersonic-isotri.ipynb): supersonic flow around triangular profile
+- [`supersonic profile`](examples/supersonic-isotri-base.ipynb): supersonic flow around triangular profile
 - [`instance.riemann`](examples/instance.riemann.ipynb): unsteady shock tube and interface interaction

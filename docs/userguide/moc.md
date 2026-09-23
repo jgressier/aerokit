@@ -65,9 +65,14 @@ number of fronts rather than an array of prescribed locations:
 ```python
 from aerokit.moc import CharacNet, MOC2D
 
-solver = MOC2D(bottom, top, marcher=CharacNet(x0=0.0))
-result = solver.solve(80, inlet_y, inlet_state)
+solver = MOC2D(bottom, top, marcher=CharacNet(x0=0.0, x_stop=length))
+result = solver.solve(500, inlet_y, inlet_state)
 ```
+
+With `x_stop`, the solve argument is a maximum front count: marching stops on
+the first boundary-inclusive front lying entirely downstream of the requested
+coordinate. This prevents an otherwise valid calculation from continuing into
+a later folded region merely to exhaust an arbitrary front count.
 
 The net uses staggered fronts: boundary-inclusive fronts contain $N$ points,
 while the intervening fronts contain the $N-1$ intersections of adjacent

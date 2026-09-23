@@ -106,6 +106,27 @@ def test_characteristic_net_requires_a_front_count():
         )
 
 
+def test_characteristic_net_can_stop_after_target_coordinate():
+    inlet_y = np.linspace(0.0, 1.0, 11)
+    result = MOC2D(
+        Wall.line(0.0), Wall.line(1.0),
+        marcher=CharacNet(x_stop=0.2),
+    ).solve(10, inlet_y, State2DMach(Mach=2.0))
+
+    assert result.x.shape == (5, 11)
+    assert np.min(result.x[-1]) >= 0.2
+    assert np.min(result.x[-3]) < 0.2
+
+
+def test_characteristic_net_target_has_a_front_safety_limit():
+    solver = MOC2D(
+        Wall.line(0.0), Wall.line(1.0),
+        marcher=CharacNet(x_stop=0.2),
+    )
+    with pytest.raises(RuntimeError, match="did not reach x_stop"):
+        solver.solve(3, np.linspace(0.0, 1.0, 11), State2DMach(Mach=2.0))
+
+
 def test_centered_expansion_matches_prandtl_meyer_wall_state():
     turn = -5.0
     inlet_mach = 2.0

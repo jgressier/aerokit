@@ -17,6 +17,7 @@ from time import process_time
 import sys
 
 import matplotlib.pyplot as plt
+from matplotlib.patches import Polygon
 import numpy as np
 
 repository_root = Path(__file__).resolve().parents[3]
@@ -38,14 +39,16 @@ from aerokit.moc.plot import plot_characteristic_mesh
 
 LENGTH = 4.0
 INLET_HEIGHT = 1.0
-OUTLET_HEIGHT = 1.4
+OUTLET_HEIGHT = 1.5
 TRANSITION_CENTER = 0.5 * LENGTH
 TRANSITION_WIDTH = 0.75
-INLET_MACH = 1.6
+INLET_MACH = 1.8
+S_DUCT_OFFSET = 0.2
+S_DUCT_WIDTH = 1.2
 
 
 def nozzle_geometry():
-    """Return the normalized arctangent nozzle height and both walls."""
+    """Return the height, centreline, and walls of the arctangent nozzle."""
     atan_inlet = np.arctan(-TRANSITION_CENTER / TRANSITION_WIDTH)
     atan_outlet = np.arctan(
         (LENGTH - TRANSITION_CENTER) / TRANSITION_WIDTH
@@ -72,14 +75,47 @@ def nozzle_geometry():
         lambda x: 0.5 * height(x),
         lambda x: deg.atan(0.5 * height_derivative(x)),
     )
-    return height, bottom, top
+    return height, lambda x: np.zeros_like(np.asarray(x)), bottom, top
 
 
-def solve_comparison(nstation=401, nfront=431, npoint=81):
-    """Solve the same nozzle with both geometric marching kernels."""
-    height, bottom, top = nozzle_geometry()
-    inlet_y = np.linspace(-0.5 * INLET_HEIGHT, 0.5 * INLET_HEIGHT, npoint)
-    inlet = State2DMach(Mach=INLET_MACH)
+def s_duct_geometry():
+    """Return two translated tanh walls defining a constant-height S-duct."""
+    tanh_inlet = np.tanh(-0.5 * LENGTH / S_DUCT_WIDTH)
+    tanh_outlet = np.tanh(0.5 * LENGTH / S_DUCT_WIDTH)
+    tanh_range = tanh_outlet - tanh_inlet
+
+    def centreline(x):
+        coordinate = (np.asarray(x) - 0.5 * LENGTH) / S_DUCT_WIDTH
+        return S_DUCT_OFFSET * (np.tanh(coordinate) - tanh_inlet) / tanh_range
+
+    def centreline_derivative(x):
+        coordinate = (np.asarray(x) - 0.5 * LENGTH) / S_DUCT_WIDTH
+        return S_DUCT_OFFSET / (
+            S_DUCT_WIDTH * tanh_range * np.cosh(coordinate) ** 2
+        )
+
+    def height(x):
+        return INLET_HEIGHT * np.ones_like(np.asarray(x), dtype=float)
+
+    def tangent(x):
+        return deg.atan(centreline_derivative(x))
+
+    bottom = Wall(lambda x: centreline(x) - 0.5 * INLET_HEIGHT, tangent)
+    top = Wall(lambda x: centreline(x) + 0.5 * INLET_HEIGHT, tangent)
+    return height, centreline, bottom, top
+
+
+def solve_comparison(geometry=nozzle_geometry, nstation=401, nfront=700,
+                     npoint=81):
+    """Solve one geometry with both marching kernels up to ``LENGTH``."""
+    height, centreline, bottom, top = geometry()
+    inlet_y = np.linspace(
+        bottom.ordinate(0.0), top.ordinate(0.0), npoint
+    )
+    inlet_angle = 0.5 * (
+        bottom.tangent_angle(0.0) + top.tangent_angle(0.0)
+    )
+    inlet = State2DMach(Mach=INLET_MACH, angle=inlet_angle)
 
     start = process_time()
     vertical = MOC2D(
@@ -89,18 +125,27 @@ def solve_comparison(nstation=401, nfront=431, npoint=81):
 
     start = process_time()
     natural = MOC2D(
-        bottom, top, marcher=CharacNet(), intersection_policy="ignore"
+        bottom, top, marcher=CharacNet(x_stop=LENGTH),
+        intersection_policy="ignore",
     ).solve(nfront, inlet_y, inlet)
     natural_time = process_time() - start
-    return height, bottom, top, vertical, natural, vertical_time, natural_time
+    return (
+        height, centreline, bottom, top, vertical, natural,
+        vertical_time, natural_time,
+    )
 
 
-def compare_on_vertical_sections(height, vertical, natural, nstation=161,
-                                 npoint=81):
-    """Interpolate both solutions onto common vertical sections."""
+def compare_on_vertical_sections(height, centreline, vertical, natural,
+                                 nstation=161, npoint=81):
+    """Interpolate both solutions onto common vertical sections.
+
+    The transverse samples are cell centres rather than wall points.  This
+    gives a midpoint estimate of the full section average without querying
+    just outside the triangulated mesh along a curved wall.
+    """
     x = np.linspace(0.0, LENGTH, nstation)
-    eta = np.linspace(-0.5, 0.5, npoint)
-    y = height(x)[:, None] * eta[None, :]
+    eta = (np.arange(npoint) + 0.5) / npoint - 0.5
+    y = centreline(x)[:, None] + height(x)[:, None] * eta[None, :]
     x_grid = np.broadcast_to(x[:, None], y.shape)
     vertical_mach = interpolate_mesh(
         vertical, x_grid, y, fields=("mach",)
@@ -110,11 +155,11 @@ def compare_on_vertical_sections(height, vertical, natural, nstation=161,
     )["mach"]
 
     def section_average(field):
-        integral = np.sum(
-            0.5 * (field[:, 1:] + field[:, :-1]) * np.diff(y, axis=1),
-            axis=1,
-        )
-        return integral / (y[:, -1] - y[:, 0])
+        if not np.all(np.isfinite(field)):
+            raise RuntimeError(
+                "comparison grid extends outside the interpolated MOC mesh"
+            )
+        return np.mean(field, axis=1)
 
     sigma_inlet = MassFlow.Sigma_Mach(INLET_MACH)
     quasi_1d = MassFlow.MachSup_Sigma(
@@ -134,13 +179,13 @@ def compare_on_vertical_sections(height, vertical, natural, nstation=161,
 
 def print_comparison(comparison, vertical_time, natural_time):
     """Print timing and accuracy on the common vertical sections."""
-    vertical_error = np.nanmax(
+    vertical_error = np.max(
         np.abs(comparison["vertical_mean"] - comparison["quasi_1d"])
     )
-    natural_error = np.nanmax(
+    natural_error = np.max(
         np.abs(comparison["natural_mean"] - comparison["quasi_1d"])
     )
-    between_methods = np.nanmax(
+    between_methods = np.max(
         np.abs(comparison["vertical_mean"] - comparison["natural_mean"])
     )
     print("marcher           CPU time    max |mean Mach - quasi-1D|")
@@ -153,11 +198,27 @@ def print_comparison(comparison, vertical_time, natural_time):
     )
 
 
-def plot_comparison(height, bottom, top, vertical, natural, comparison):
+def _clip_to_walls(ax, artist, wall_x, bottom, top):
+    """Clip a filled contour to the physical duct boundary."""
+    vertices = np.column_stack(
+        (
+            np.concatenate((wall_x, wall_x[::-1])),
+            np.concatenate(
+                (bottom.ordinate(wall_x), top.ordinate(wall_x)[::-1])
+            ),
+        )
+    )
+    clip = Polygon(vertices, closed=True, facecolor="none", edgecolor="none")
+    ax.add_patch(clip)
+    artist.set_clip_path(clip)
+
+
+def plot_comparison(bottom, top, vertical, natural, comparison, title):
     """Plot both meshes, their section averages, and their Mach difference."""
     figure, axes = plt.subplots(
         2, 2, figsize=(14, 9), constrained_layout=True
     )
+    figure.suptitle(title)
     mach_min = min(np.nanmin(vertical.mach), np.nanmin(natural.mach))
     mach_max = max(np.nanmax(vertical.mach), np.nanmax(natural.mach))
     levels = np.linspace(mach_min, mach_max, 24)
@@ -173,6 +234,7 @@ def plot_comparison(height, bottom, top, vertical, natural, comparison):
             x_grid[valid], result.y[valid], result.mach[valid],
             levels=levels, cmap="viridis",
         )
+        _clip_to_walls(ax, field, wall_x, bottom, top)
         plot_characteristic_mesh(
             ax, result, station_skip=40, point_skip=8,
             linewidth=0.45, alpha=0.55,
@@ -206,8 +268,11 @@ def plot_comparison(height, bottom, top, vertical, natural, comparison):
         comparison["x_grid"], comparison["y"], difference,
         levels=20, cmap="magma",
     )
-    axes[1, 1].plot(wall_x, -0.5 * height(wall_x), "k-", linewidth=1.5)
-    axes[1, 1].plot(wall_x, 0.5 * height(wall_x), "k-", linewidth=1.5)
+    _clip_to_walls(axes[1, 1], error, wall_x, bottom, top)
+    axes[1, 1].plot(
+        wall_x, bottom.ordinate(wall_x), "k-", linewidth=1.5
+    )
+    axes[1, 1].plot(wall_x, top.ordinate(wall_x), "k-", linewidth=1.5)
     axes[1, 1].set(
         xlabel="x", ylabel="y", title="|Mach(VerticalFront) - Mach(CharacNet)|"
     )
@@ -216,15 +281,32 @@ def plot_comparison(height, bottom, top, vertical, natural, comparison):
     return figure
 
 
-if __name__ == "__main__":
-    results = solve_comparison()
-    height, bottom, top, vertical, natural, vertical_time, natural_time = results
-    comparison = compare_on_vertical_sections(height, vertical, natural)
+def run_case(geometry, title, filename):
+    """Solve, report, plot, and save one marcher comparison."""
+    results = solve_comparison(geometry)
+    (
+        height, centreline, bottom, top, vertical, natural,
+        vertical_time, natural_time,
+    ) = results
+    comparison = compare_on_vertical_sections(
+        height, centreline, vertical, natural
+    )
+    print(f"\n{title}")
     print_comparison(comparison, vertical_time, natural_time)
     figure = plot_comparison(
-        height, bottom, top, vertical, natural, comparison
+        bottom, top, vertical, natural, comparison, title
     )
-    figure.savefig(
-        Path(__file__).with_name("case-marching-comparison.png"), dpi=160
+    figure.savefig(Path(__file__).with_name(filename), dpi=160)
+    return figure
+
+
+if __name__ == "__main__":
+    run_case(
+        nozzle_geometry, "Expanding arctangent nozzle",
+        "case-marching-comparison.png",
+    )
+    run_case(
+        s_duct_geometry, "Constant-height tanh S-duct",
+        "case-marching-comparison-s-duct.png",
     )
     plt.show()
