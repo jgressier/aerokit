@@ -12,6 +12,7 @@ from aerokit.moc import (
     MOC2DAxi,
     NonReflectingBoundary,
     PlanarSimpleWave,
+    SimpleWaveIntersectionError,
     Wall,
     VerticalFront,
     characteristic_crossings,
@@ -320,6 +321,30 @@ def test_planar_simple_wave_has_constant_invariant_and_straight_cplus():
     assert profile["mach"][0] == pytest.approx(
         simple_wave.wall_mach[sample], rel=2.0e-4
     )
+
+
+def test_lower_simple_wave_branch_remains_available_below_a_remote_fold():
+    amplitude = 0.1
+    width = 0.5
+
+    def wall_ordinate(x):
+        x = np.asarray(x)
+        return amplitude * np.exp(-(x / width) ** 2)
+
+    wall = Wall(
+        wall_ordinate,
+        lambda x: deg.atan(wall_ordinate(x) * (-2.0 * np.asarray(x) / width**2)),
+    )
+    wave = PlanarSimpleWave(
+        wall, np.linspace(-1.0, 0.5, 10_001), State2DMach(Mach=2.0)
+    )
+    with pytest.raises(SimpleWaveIntersectionError):
+        wave.vertical_profile(0.5, np.array([0.1]), strict=True)
+    profile = wave.vertical_profile(
+        0.5, np.array([0.1, 0.2, 0.3]), strict=True, branch="lower"
+    )
+    assert np.all(np.isfinite(profile["mach"]))
+    assert np.all(np.isfinite(profile["angle"]))
 
 
 def test_plot_simple_wave_draws_only_downstream_rays():

@@ -37,13 +37,15 @@ class CharacteristicFlow:
 class SimpleWaveFlow(CharacteristicFlow):
     """Direction field backed by a planar analytic simple wave."""
 
-    def __init__(self, wave, strict=False):
+    def __init__(self, wave, strict=False, branch=None):
         self.wave = wave
         self.strict = strict
+        self.branch = branch
 
     def directions(self, x, y):
         state = self.wave.vertical_profile(
-            x, np.asarray([y], dtype=float), strict=self.strict
+            x, np.asarray([y], dtype=float), strict=self.strict,
+            branch=self.branch,
         )
         mach = state["mach"][0]
         theta = state["angle"][0]

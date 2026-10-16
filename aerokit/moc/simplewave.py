@@ -139,13 +139,21 @@ class PlanarSimpleWave:
             self.wall_y + self.cplus_slope * (x_end - self.wall_x),
         )
 
-    def vertical_profile(self, x, y, strict=True):
+    def vertical_profile(self, x, y, strict=True, branch=None):
         """Evaluate the theoretical state on a vertical line.
 
         If the C+ mapping folds, characteristics have intersected and the
         continuous simple-wave solution is no longer valid.  ``strict=True``
         raises at that point, which is useful for locating a future shock.
+
+        Set ``branch="lower"`` to evaluate only the locally single-valued
+        branch attached to the lower wall.  It remains useful below a remote
+        C+ envelope, provided every requested ordinate is below that branch's
+        first fold.  This does not continue the physical solution through a
+        shock or an interaction above the queried tube.
         """
+        if branch not in (None, "lower"):
+            raise ValueError("branch must be None or 'lower'")
         y = np.asarray(y, dtype=float)
         emitted = self.wall_x <= x
         if np.count_nonzero(emitted) < 2:
@@ -158,6 +166,43 @@ class PlanarSimpleWave:
         )
         ray_mach = self.wall_mach[emitted]
         ray_angle = self.wall_angle[emitted]
+        # The requested section generally falls between two sampled wall
+        # points.  Add its exact wall-emitted ray so a lower-wall branch starts
+        # at the physical wall rather than at the preceding sample.
+        if x > self.wall_x[emitted][-1]:
+            angle_at_x = np.asarray(self.wall.tangent_angle(x), dtype=float)
+            mach_at_x = sup.Mach_PrandtlMeyer(
+                self.cminus_invariant - angle_at_x, self.gamma
+            )
+            ray_y = np.append(ray_y, self.wall.ordinate(x))
+            ray_mach = np.append(ray_mach, mach_at_x)
+            ray_angle = np.append(ray_angle, angle_at_x)
+        if branch == "lower":
+            # Start at the current wall point and retain the branch until its
+            # first fold while walking outward from the lower wall.
+            ray_y = ray_y[::-1]
+            ray_mach = ray_mach[::-1]
+            ray_angle = ray_angle[::-1]
+            fold = np.flatnonzero(np.diff(ray_y) <= 0.0)
+            if fold.size:
+                endpoint = fold[0] + 1
+                ray_y = ray_y[:endpoint]
+                ray_mach = ray_mach[:endpoint]
+                ray_angle = ray_angle[:endpoint]
+            if strict and np.any(y < ray_y[0]):
+                raise SimpleWaveIntersectionError(
+                    f"lower C+ branch lies above the query at x={x:.6g}"
+                )
+            return {
+                "mach": np.interp(
+                    y, ray_y, ray_mach,
+                    left=ray_mach[0], right=self.inlet.Mach,
+                ),
+                "angle": np.interp(
+                    y, ray_y, ray_angle,
+                    left=ray_angle[0], right=self.inlet.angle,
+                ),
+            }
         delta = np.diff(ray_y)
         increasing = np.all(delta > 0.0)
         decreasing = np.all(delta < 0.0)
