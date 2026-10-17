@@ -33,6 +33,18 @@ pip show aerokit
 - `aero.plot.shockpolar`: add `plot_state` for consistently plotting and annotating `State2DMach` objects on pressure polars.
 - `aero.plot.geom.Wall`: add configurable hatched solid-side fills through `fill_style`; shock-interaction examples now use `Geom` for their walls.
 
+### [1.4.x](https://pypi.org/project/aerokit/) (2026-10-xx)
+
+#### new
+
+- `common.numspectral.MultiDomainChebCollocation`: two Chebyshev subdomains joined at an internal interface 
+- `common.mapping`: coordinate-mapping framework for spectral collocation, including additional centre-clustered mappings
+
+#### fixed
+
+- preserve default gamma in `aero.Rayleigh`, `aero.model1D`, `aero.model2D`
+- bug fix in pressure computation in `aero.model1D.state_isentropic_Mach`
+
 ### [1.3.0](https://pypi.org/project/aerokit/) (2026-08-06)
 
 #### new
@@ -47,6 +59,7 @@ pip show aerokit
 #### changed
 
 - `common.numspectral.ChebCollocation`: differentiation matrices are computed on the reference Chebyshev interval; physical derivatives are obtained through the selected mapping.
+- `stability.OrrSommerfeld`: supports a supplied differentiation operator; multi-domain interface conditions enforce continuity of the first three derivatives.
 - `stability.OrrSommerfeld` and eigenvalue-selection utilities: small API and documentation improvements.
 
 #### breaking changes
@@ -57,6 +70,7 @@ pip show aerokit
 
 - `aero.ShockWave`: handle negative deviation and right branches of polar
 - `stability.NS.NSaxi`: cylindrical terms and axis regularity boundary conditions now depend on the azimuthal mode number.
+- `stability` generalized eigensolvers can filter numerically spurious infinite eigenvalues from singular mass matrices.
 - Documentation and CI configuration updated for current Python and documentation.
 
 ### [1.2.1](https://pypi.org/project/aerokit/) (2023-12-10)
