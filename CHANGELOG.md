@@ -16,6 +16,13 @@ pip show aerokit
 
 ## Versions
 
+### Unreleased
+
+#### new
+
+- `common.numcompactfd.CompactFiniteDifference`: fourth- and sixth-order compact first and second derivatives on uniform periodic or nonperiodic grids, with sparse compact matrices or a dense differentiation matrix.
+- Compact finite-difference user guide and notebook, plus a boundary-value example comparing dense and sparse solves with an analytical solution.
+
 ### [1.5.0](https://pypi.org/project/aerokit/) (2026-10-18)
 
 #### new

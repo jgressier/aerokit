@@ -9,6 +9,7 @@ Most implemented functions use normalized properties.
 - [`numspectral`](userguide/common.numspectral.md): Chebyshev collocation,
   coordinate mappings, and two-domain interface constraints for spectral
   stability and boundary-value problems.
+- [`numcompactfd`](userguide/common.numcompactfd.md): compact finite differences.
 
 ## `aerokit.aero` module
 
