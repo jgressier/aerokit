@@ -12,69 +12,20 @@ import argparse
 import matplotlib.pyplot as plt
 import numpy as np
 import scipy.linalg as la
-import scipy.sparse as sp
-import scipy.sparse.linalg as spla
-
-from aerokit.stability.NS import NSaxi, NScyl
-
-
-def state(r, m=0, mach=0.8, thickness=0.2, kx=1.0):
-    """Isothermal jet with Uj=1, rho=1 and mixing-layer midpoint at r=1."""
-    gamma = 1.4
-    center_velocity = 0.5 * (1 + np.tanh(1 / thickness))
-    pressure = (center_velocity / mach)**2 / gamma
-    velocity = 0.5 * (1 - np.tanh((r - 1) / thickness))
-    return dict(kx=kx, m=m, rho=np.ones_like(r), P=np.full_like(r, pressure),
-                Ux=velocity, gamma=gamma)
-
-
-def select_kh(values, kx):
-    """Propose a growing downstream mode; refinement must confirm its identity."""
-    candidates = np.flatnonzero((values.real > 0) & (values.real < kx) & (values.imag > 1e-5))
-    return None if not len(candidates) else candidates[np.argmax(values[candidates].imag)]
-
-
-def fourier_block(operator, harmonic):
-    """Project the augmented pencil onto one discrete angular harmonic.
-
-    Eliminate the compact derivative constraints and radial boundary variables
-    before solving. The resulting dense pencil is only radial, of dimension
-    5*(nr-2). The full 2D matrices are kept sparse.
-    """
-    nr, nt = operator.nr, operator.ntheta
-    phase = np.exp(2j*np.pi*harmonic*np.arange(nt)/nt)
-    lift = sp.kron(sp.eye(15*nr, format='csc'), sp.csc_matrix(phase[:, None]), format='csc')
-    projected = (lift.conj().T @ operator._B @ lift / nt).tocsc()
-    mass = (lift.conj().T @ operator._At @ lift / nt).tocsc()
-    n = 5*nr
-    qblock = projected[:n, :n].toarray()
-    for offset in (n, 2*n):
-        coupling = projected[:n, offset:offset+n]
-        constraint = projected[offset:offset+n, :n].toarray()
-        metric = -projected[offset:offset+n, offset:offset+n]
-        qblock += coupling @ spla.splu(metric.tocsc()).solve(constraint)
-
-    boundary = np.concatenate([v*nr + np.array([0, nr-1]) for v in range(5)])
-    interior = np.setdiff1d(np.arange(n), boundary)
-    transform = np.zeros((n, interior.size), dtype=complex)
-    transform[interior, :] = np.eye(interior.size)
-    transform[boundary, :] = -la.solve(qblock[np.ix_(boundary, boundary)],
-                                       qblock[np.ix_(boundary, interior)])
-    reduced = 1j*qblock[interior, :] @ transform
-    reduced_mass = mass[interior, :n] @ transform
-    return reduced, reduced_mass, transform
+from aerokit.stability.NS import NSaxi
+from examples.stability.jet_validation_common import state, select_kh, fourier_block, setup_cyl, convergence, plot_convergence
 
 
 def compute_comparison(nr=64, nr_axi=81, ntheta=30, degrees=180,
-                       rmin=0.02, rmax=4.0, mach=0.8, thickness=0.2,
-                       kx=1.0, ux_inner_bc='neumann'):
+                       rmin=0.02, rmax=10.0, mach=0.8, thickness=0.2,
+                       kx=1.0, ux_inner_bc='neumann', strength=2., width=0.5):
     factor = 360.0/degrees
     if not np.isfinite(factor) or not np.isclose(factor, round(factor)) or factor < 1:
         raise ValueError('degrees must be a positive divisor of 360')
     step = int(round(factor))
     params = dict(mach=mach, thickness=thickness, kx=kx)
-    two = NScyl(nr, ntheta, rmin, rmax, delta_theta=np.deg2rad(degrees),
-                ux_inner_bc=ux_inner_bc, basestate=state(np.linspace(rmin, rmax, nr), **params))
+    two = setup_cyl(nr, ntheta, degrees, rmin, rmax, mach, thickness, kx,
+                    strength, width, ux_inner_bc)
     two.compute_operators()
     spectra, models, vectors = {}, {}, {}
     for m in (0, step, 2*step):
@@ -121,15 +72,15 @@ def compute_comparison(nr=64, nr_axi=81, ntheta=30, degrees=180,
 def plot_results(operator, spectra, values, kh):
     fig, axes = plt.subplots(1, 2, figsize=(13, 5), constrained_layout=True)
     for ax in axes:
-        ax.scatter(values.real, values.imag, s=70, color='black', alpha=0.18, label='NScyl full spectrum')
+        ax.scatter(values.real, values.imag, s=70, color='black', alpha=0.1, label='NScyl full spectrum')
         for m, spectrum in spectra.items():
-            ax.scatter(spectrum.real, spectrum.imag, marker='x', s=60, alpha=0.8, label='NSaxi m={}'.format(m))
+            ax.scatter(spectrum.real, spectrum.imag, marker='x', s=60, alpha=0.9, label='NSaxi m={}'.format(m))
         if kh is not None:
-            for key, color, label in (('omega1', 'gold', 'NSaxi KH candidate'),
-                                      ('omega2', 'magenta', 'NScyl KH candidate')):
+            for key, marker, color, label in (('omega1', 'o', 'gold', 'NSaxi KH candidate'),
+                                      ('omega2', '*', 'magenta', 'NScyl KH candidate')):
                 omega = kh[key]
-                ax.scatter([omega.real], [omega.imag], s=250, marker='*', c=color,
-                           edgecolors='black', alpha=0.5, label=label, zorder=5)
+                ax.scatter([omega.real], [omega.imag], s=250, marker=marker, c=color,
+                           edgecolors='black', alpha=0.2, label=label, zorder=5)
         ax.axhline(0, color='0.7', lw=0.7)
         ax.set(xlabel=r'$\Re(\omega)$', ylabel=r'$\Im(\omega)$')
     axes[0].set_title('Full finite spectra')
@@ -169,28 +120,44 @@ def main():
     parser.add_argument('--ntheta', type=int, default=30)
     parser.add_argument('--degrees', type=float, default=180)
     parser.add_argument('--rmin', type=float, default=0.02)
-    parser.add_argument('--rmax', type=float, default=4.0)
+    parser.add_argument('--rmax', type=float, default=10.0)
+    parser.add_argument('--cluster-strength', type=float, default=2.0)
+    parser.add_argument('--cluster-width', type=float, default=0.5)
     parser.add_argument('--mach', type=float, default=0.8)
     parser.add_argument('--thickness', type=float, default=0.2)
     parser.add_argument('--kx', type=float, default=1.0)
     parser.add_argument('--ux-inner-bc', choices=('dirichlet', 'neumann'), default='neumann')
     parser.add_argument('--save-prefix')
     parser.add_argument('--no-plot', action='store_true')
+    parser.add_argument('--levels', nargs='+', type=int, default=[32, 48, 64], help='radial convergence grids')
+    parser.add_argument('--no-convergence', action='store_true')
     args = parser.parse_args()
     if not np.all(np.isfinite([args.degrees, args.mach, args.thickness, args.kx])) or min(args.degrees, args.mach, args.thickness, args.kx) <= 0:
         parser.error('degrees, mach, thickness and kx must be finite and positive')
     try:
         operator, spectra, values, kh = compute_comparison(
             args.nr, args.nr_axi, args.ntheta, args.degrees, args.rmin, args.rmax,
-            args.mach, args.thickness, args.kx, args.ux_inner_bc)
+            args.mach, args.thickness, args.kx, args.ux_inner_bc, args.cluster_strength, args.cluster_width)
     except ValueError as exc:
         parser.error(str(exc))
     print('Full NScyl finite spectrum: {} eigenvalues; NSaxi modes {}'.format(len(values), list(spectra)))
     print('KH matching uses growth and eigenvalue proximity; verify eigenfunction and grid convergence.')
+    conv = None
+    if not args.no_convergence:
+        factor = 360/args.degrees
+        if not np.isclose(factor, 2):
+            print('Convergence compares admissible sector modes m=0 and m={}'.format(int(round(factor))))
+        conv = convergence(args.levels, [0, int(round(factor))], args.ntheta, args.degrees,
+                           rmin=args.rmin, rmax=args.rmax, mach=args.mach, thickness=args.thickness,
+                           kx=args.kx, strength=args.cluster_strength, width=args.cluster_width)
     if not args.no_plot:
         figures = plot_results(operator, spectra, values, kh)
+        suffixes = ['spectrum', 'base-flow'] + (['kh-radial'] if kh is not None else [])
+        if conv is not None:
+            figures.append(plot_convergence(conv))
+            suffixes.append('convergence')
         if args.save_prefix:
-            for figure, suffix in zip(figures, ('spectrum', 'base-flow', 'kh-radial')):
+            for figure, suffix in zip(figures, suffixes):
                 filename = '{}-{}.png'.format(args.save_prefix, suffix)
                 figure.savefig(filename, dpi=160)
                 print('Saved {}'.format(filename))

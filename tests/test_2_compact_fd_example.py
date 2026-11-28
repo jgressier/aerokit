@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import scipy.linalg as la
 import scipy.sparse.linalg as spla
-from aerokit.common.numcompactfd import CompactFiniteDifference
+from aerokit.common.numcompactfd import CompactFiniteDifference, ClusteredMapping
 
 
 @pytest.mark.parametrize("n", [51, 101, 201, 401])
@@ -63,3 +63,35 @@ def test_derivative_accuracy(order, periodic, derivative):
         np.testing.assert_allclose(grid.matder(derivative) @ u, result, atol=1e-10)
         errors.append(np.max(np.abs(result - exact)))
     assert errors[1] < errors[0] / (2 ** (order - 1))
+
+
+@pytest.mark.parametrize('order', [4, 6])
+@pytest.mark.parametrize('derivative', [1, 2])
+def test_mapped_derivative_accuracy(order, derivative):
+    errors = []
+    mapping = ClusteredMapping(0., 4., center=1., width=0.7, strength=1.)
+    for n in (65, 129):
+        grid = CompactFiniteDifference(n, 0., 4., order=order, mapping=mapping)
+        u = np.sin(grid.x)
+        expected = np.cos(grid.x) if derivative == 1 else -u
+        if derivative == 1:
+            A, B = grid.matrices(1)
+            actual = spla.spsolve(A, B @ u)
+        else:
+            C, B, E = grid.second_derivative_constraints()
+            A1, B1 = grid.matrices(1)
+            first = spla.spsolve(A1, B1 @ u)
+            actual = spla.spsolve(C, B @ u - E @ first)
+        np.testing.assert_allclose(grid.matder(derivative) @ u, actual, atol=1e-10)
+        errors.append(np.max(abs(actual-expected)))
+    assert errors[1] < errors[0] / (2**(order-1))
+
+
+def test_mapped_grid_endpoints_and_clustering():
+    mapping = ClusteredMapping(0., 10., center=1., width=0.5, strength=2.)
+    grid = CompactFiniteDifference(101, 0., 10., mapping=mapping)
+    assert grid.x[0] == 0 and grid.x[-1] == 10
+    assert np.all(np.diff(grid.x) > 0)
+    assert np.min(np.diff(grid.x)[grid.x[:-1] < 2]) < np.max(np.diff(grid.x)[grid.x[:-1] > 5])
+    with pytest.raises(ValueError, match='second derivative'):
+        grid.matrices(2)

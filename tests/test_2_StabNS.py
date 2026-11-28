@@ -159,6 +159,25 @@ def test_nscyl_inner_axial_neumann_boundary():
     np.testing.assert_allclose(result[2*n-nt:2*n], 1)
 
 
+def test_nscyl_inner_density_and_temperature_neumann():
+    state = {'rho': 1., 'P': 1., 'Ux': 0., 'kx': 1., 'gamma': 1.4}
+    op = NScyl(8, 8, 0.1, 1, basestate=state)
+    op.compute_operators()
+    n, nt = op.dim, op.ntheta
+    for variable in (0, 4):
+        rows = variable*n + np.arange(nt)
+        expected = np.zeros((nt, 15*n))
+        expected[np.arange(nt), (5+variable)*n + np.arange(nt)] = 1
+        np.testing.assert_array_equal(op._B[rows, :].toarray(), expected)
+        assert op._At[rows].nnz == 0
+        outer = variable*n + np.arange(n-nt, n)
+        expected = np.zeros((nt, 15*n))
+        expected[np.arange(nt), outer] = 1
+        np.testing.assert_array_equal(op._B[outer, :].toarray(), expected)
+    # Axial velocity still defaults to Dirichlet.
+    assert op._B[n, n] == 1
+
+
 def test_nscyl_sparse_eigenpair_residual():
     import scipy.sparse as sp
     op = NScyl(8, 8, 0.2, 2.0, basestate={
@@ -178,6 +197,36 @@ def test_jet_example_mach_and_shear_midpoint():
         assert jet['Ux'][1] == 0.5
         assert jet['Ux'][-1] < 1e-10
         np.testing.assert_allclose(jet['Ux'][0] / np.sqrt(jet['gamma'] * jet['P'][0] / jet['rho'][0]), mach)
+
+
+def test_jet_validation_regular_and_clustered_grids():
+    from examples.stability.jet_validation_common import setup_cyl
+
+    regular = setup_cyl(32, 6, degrees=30, strength=0)
+    clustered = setup_cyl(32, 6, degrees=30, strength=2)
+    np.testing.assert_allclose(np.diff(regular.r), np.diff(regular.r)[0])
+    assert np.ptp(np.diff(clustered.r)) > 0.01
+    np.testing.assert_allclose(clustered.r[[0, -1]], regular.r[[0, -1]])
+
+
+def test_nscyl_mapped_radial_derivative_constraint():
+    from aerokit.common.numcompactfd import ClusteredMapping
+    import scipy.sparse.linalg as spla
+
+    nr, nt = 20, 6
+    mapping = ClusteredMapping(0.1, 4., center=1., width=0.5, strength=2.)
+    op = NScyl(nr, nt, 0.1, 4., radial_mapping=mapping,
+               basestate={'rho': 1., 'P': 1., 'Ux': 0., 'kx': 1., 'gamma': 1.4})
+    op.compute_operators()
+    n = op.dim
+    q = np.zeros(15*n)
+    q[:n] = np.repeat(op.r**2, nt)
+    A, B = op.radial.matrices(1)
+    derivative = spla.spsolve(A, B @ op.r**2)
+    np.testing.assert_allclose(derivative, 2*op.r, atol=0.02)
+    q[5*n:6*n] = np.repeat(derivative, nt)
+    # Compact derivative constraints are the middle five blocks of rows.
+    np.testing.assert_allclose((op._B @ q)[5*n:6*n], 0., atol=1e-12)
 
 
 def test_sector_fourier_reduction_matches_augmented_pencil():
