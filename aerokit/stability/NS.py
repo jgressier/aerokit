@@ -15,6 +15,9 @@ Available functions
 """
 
 import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
+from aerokit.common.numcompactfd import CompactFiniteDifference
 from aerokit.stability._base import LinOperator
 
 
@@ -158,6 +161,160 @@ class NSaxi(LinOperator):
             irow = (ivar + 1) * n - 1
             self._clear_row(irow)
             self._B[irow, irow] = 1.0
+
+
+class NScyl(LinOperator):
+    """Inviscid compressible biglobal stability on an annular sector.
+
+    Perturbations vary as exp(i*kx*x - i*omega*t), with five primitive
+    variables (rho, ux, ur, utheta, RT). The base flow has axial velocity Ux,
+    density rho, and uniform pressure P; Ux and rho may vary in r and theta.
+    The theta endpoints are periodic and excluded at the upper endpoint. All
+    By default all five perturbations vanish at both radial endpoints. Set
+    ``ux_inner_bc='neumann'`` to impose dux/dr=0 at rmin instead. The other
+    variables and the outer boundary retain homogeneous Dirichlet conditions.
+    rmin must be positive; this option does not impose full axis regularity.
+
+    Compact derivatives are retained as sparse algebraic constraints on
+    auxiliary derivative variables, avoiding dense differentiation matrices.
+    """
+
+    def __init__(self, nr, ntheta, rmin, rmax, delta_theta=2*np.pi,
+                 basestate=None, order=4, ux_inner_bc='dirichlet'):
+        if rmin <= 0 or not np.isfinite(rmin):
+            raise ValueError("NScyl requires finite rmin > 0")
+        if not np.isfinite(delta_theta) or delta_theta <= 0:
+            raise ValueError("delta_theta must be positive and finite")
+        if ux_inner_bc not in ('dirichlet', 'neumann'):
+            raise ValueError("ux_inner_bc must be 'dirichlet' or 'neumann'")
+        self.ux_inner_bc = ux_inner_bc
+        self.radial = CompactFiniteDifference(nr, rmin, rmax, order=order)
+        self.angular = CompactFiniteDifference(ntheta, 0, delta_theta, periodic=True, order=order)
+        self.nr, self.ntheta = self.radial.npts, self.angular.npts
+        self.nvar = 5
+        self._basestate = None
+        self._B = None
+        if basestate is not None:
+            self.set_basestate(basestate)
+
+    @property
+    def dim(self):
+        return self.nr * self.ntheta
+
+    @property
+    def r(self):
+        return self.radial.x
+
+    @property
+    def theta(self):
+        return self.angular.x
+
+    @property
+    def x(self):
+        return self.r
+
+    def set_basestate(self, state):
+        required = ("kx", "rho", "P", "Ux", "gamma")
+        missing = [key for key in required if key not in state]
+        if missing:
+            raise ValueError("missing base-state keys: " + ", ".join(missing))
+        shape = (self.nr, self.ntheta)
+        fields = {}
+        for key in ("rho", "P", "Ux"):
+            value = np.asarray(state[key], dtype=float)
+            if value.shape == (self.nr,):
+                value = value[:, None]
+            try:
+                fields[key] = np.broadcast_to(value, shape).copy()
+            except ValueError:
+                raise ValueError("{} must be scalar, radial, or shape {}".format(key, shape))
+            if not np.all(np.isfinite(fields[key])):
+                raise ValueError("base-state fields must be finite")
+        if np.any(fields['rho'] <= 0) or np.any(fields['P'] <= 0):
+            raise ValueError("rho and P must be positive")
+        if not np.allclose(fields['P'], fields['P'].flat[0], rtol=1e-12, atol=0):
+            raise ValueError("an axial inviscid base flow requires uniform pressure")
+        if not np.isfinite(state['kx']) or not np.isfinite(state['gamma']) or state['gamma'] <= 1:
+            raise ValueError("kx must be finite and gamma must be finite and > 1")
+        self._basestate = dict(state, **fields)
+        self._B = None
+
+    def compute_operators(self):
+        if self._basestate is None:
+            raise ValueError("set a base state before computing operators")
+        n, nt = self.dim, self.ntheta
+        ar, br = self.radial.matrices(1)
+        at, bt = self.angular.matrices(1)
+        Ar = sp.kron(ar, sp.eye(nt), format='csc')
+        Br = sp.kron(br, sp.eye(nt), format='csc')
+        At = sp.kron(sp.eye(self.nr), at, format='csc')
+        Bt = sp.kron(sp.eye(self.nr), bt, format='csc')
+        r = np.repeat(self.r, nt)
+        rho, P, U = (self._basestate[key].ravel() for key in ('rho', 'P', 'Ux'))
+        k, gamma = self._basestate['kx'], self._basestate['gamma']
+        T = P / rho
+        Dr = lambda v: spla.spsolve(Ar, Br @ v)
+        Dt = lambda v: spla.spsolve(At, Bt @ v)
+        diag = lambda v: sp.diags(v, format='csr', dtype=complex)
+        blocks = [[sp.csr_matrix((n, n), dtype=complex) for _ in range(5)] for _ in range(5)]
+        radial = [[sp.csr_matrix((n, n), dtype=complex) for _ in range(5)] for _ in range(5)]
+        angular = [[sp.csr_matrix((n, n), dtype=complex) for _ in range(5)] for _ in range(5)]
+        for j in range(5):
+            blocks[j][j] += 1j*k*diag(U)
+        blocks[0][1] += 1j*k*diag(rho)
+        blocks[0][2] += diag(Dr(rho) + rho/r)
+        radial[0][2] += diag(rho)
+        blocks[0][3] += diag(Dt(rho)/r)
+        angular[0][3] += diag(rho/r)
+        blocks[1][0] += 1j*k*diag(T/rho)
+        blocks[1][2] += diag(Dr(U))
+        blocks[1][3] += diag(Dt(U)/r)
+        blocks[1][4] += 1j*k*sp.eye(n, format='csr')
+        blocks[2][0] += diag(Dr(T)/rho)
+        radial[2][0] += diag(T/rho)
+        blocks[2][4] += diag(Dr(rho)/rho)
+        radial[2][4] += sp.eye(n, format='csr')
+        blocks[3][0] += diag(Dt(T)/(rho*r))
+        angular[3][0] += diag(T/(rho*r))
+        blocks[3][4] += diag(Dt(rho)/(rho*r))
+        angular[3][4] += diag(1/r)
+        blocks[4][1] += 1j*k*diag((gamma-1)*T)
+        blocks[4][2] += diag(Dr(T) + (gamma-1)*T/r)
+        radial[4][2] += diag((gamma-1)*T)
+        blocks[4][3] += diag(Dt(T)/r)
+        angular[4][3] += diag((gamma-1)*T/r)
+        L = (-sp.hstack((sp.bmat(blocks), sp.bmat(radial), sp.bmat(angular)), format='csr')).tolil()
+        mass = sp.eye(5*n, 15*n, format='lil', dtype=complex)
+        boundary = np.r_[np.arange(nt), np.arange((self.nr-1)*nt, n)]
+        for variable in range(5):
+            rows = variable*n + boundary
+            L[rows, :] = 0
+            mass[rows, :] = 0
+            L[rows, rows] = 1
+        if self.ux_inner_bc == 'neumann':
+            rows = n + np.arange(nt)
+            L[rows, rows] = 0
+            # Auxiliary variables are ordered [q, dq/dr, dq/dtheta].
+            L[rows, 6*n + np.arange(nt)] = 1
+        zero = sp.csr_matrix((5*n, 5*n))
+        Ar5, Br5 = sp.kron(sp.eye(5), Ar), sp.kron(sp.eye(5), Br)
+        At5, Bt5 = sp.kron(sp.eye(5), At), sp.kron(sp.eye(5), Bt)
+        self._B = sp.vstack((L, sp.hstack((Br5, -Ar5, zero)),
+                             sp.hstack((Bt5, zero, -At5))), format='csc')
+        self._B.eliminate_zeros()
+        self._At = sp.vstack((mass, sp.csr_matrix((10*n, 15*n))), format='csc')
+
+    def solve_eig(self, nev=12, sigma=0.5+0.1j, tol=1e-9, maxiter=None):
+        """Find eigenvalues near complex frequency sigma using sparse shift-invert."""
+        if self._B is None:
+            self.compute_operators()
+        K = 1j*self._B
+        lu = spla.splu((K - sigma*self._At).tocsc())
+        op = spla.LinearOperator(K.shape, matvec=lambda v: lu.solve(self._At @ v), dtype=complex)
+        mu, vectors = spla.eigs(op, k=nev, which='LM', tol=tol, maxiter=maxiter)
+        self._vals = sigma + 1/mu
+        self._vects = vectors
+        return self._vals, self._vects
 
 
 # ===============================================================
