@@ -25,15 +25,25 @@ pip show aerokit
 - `moc.CharacNet`: optional target coordinate for stopping on the first complete front downstream of a requested domain.
 - `moc.plot`: reusable streamline/characteristic direction fields and path tracing, MOC progress animation, reconstructed meshes, and default-styled simple-wave ray bundles.
 
+### [1.5.0](https://pypi.org/project/aerokit/) (2026-10-18)
+
+#### new
+
+- `aero.ShockWave.downstream_Mach`: downstream Mach number for an oblique shock from its upstream Mach number and shock angle.
+- `instance.SWinteraction.ShockInteraction.solve_triple_point`: bracketed three-shock intersection solver returning balanced reflected and Mach-stem states.
+- `aero.plot.shockpolar.plot_state`: plot and annotate flow states on pressure polars.
+
 #### changed
 
-- `aero.ShockWave`: add `downstream_Mach` to compute the downstream Mach number directly from upstream Mach number and shock angle.
-- `aero.plot.shockpolar.plot_theta_pressure`: add the optional `sigma_range=(sigma_start, sigma_end)` argument to draw only a prescribed shock-angle interval of a pressure polar.
-- `instance.SWinteraction.ShockInteraction`: add a bracketed three-shock polar solver returning the balanced reflected and Mach-stem states at a triple point.
-- `aero.plot.shockpolar`: add `plot_state` for consistently plotting and annotating `State2DMach` objects on pressure polars.
-- `aero.plot.geom.Wall`: add configurable hatched solid-side fills through `fill_style`; shock-interaction examples now use `Geom` for their walls.
+- `aero.plot.shockpolar.plot_theta_pressure`: optional `sigma_range` restricts a plotted polar to a shock-angle interval.
+- `aero.plot.geom.Wall`: configurable filled-wall style for physical-domain plots.
+- Shock-polar examples are grouped under `examples/aero/polars` and extended with reflection and interaction cases.
 
-### [1.4.x](https://pypi.org/project/aerokit/) (2026-10-xx)
+#### fixed
+
+- `instance.SWinteraction`: use the strong-shock angle when an interaction creates a Mach stem.
+
+### [1.4.0](https://pypi.org/project/aerokit/) (2026-10-17)
 
 #### new
 
@@ -42,6 +52,7 @@ pip show aerokit
 
 #### fixed
 
+- fix bug in `stability.NSaxi` (compressible parallel Euler/NS model)
 - preserve default gamma in `aero.Rayleigh`, `aero.model1D`, `aero.model2D`
 - bug fix in pressure computation in `aero.model1D.state_isentropic_Mach`
 
