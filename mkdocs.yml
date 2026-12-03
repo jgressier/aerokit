@@ -43,6 +43,7 @@ nav:
     - MOC simple wave: examples/moc.simple-wave.ipynb
     - MOC Prandtl-Meyer expansion: examples/moc.prandtl-meyer.ipynb
     - MOC nozzle: examples/moc.nozzle.ipynb
+    - MOC bump: examples/moc.bump.ipynb
   - Change log: changelog.md
   - About: about.md
 

@@ -144,3 +144,4 @@ standard kernel.
 - [Smooth-wall simple wave](../examples/moc.simple-wave.ipynb)
 - [Centered Prandtl--Meyer expansion](../examples/moc.prandtl-meyer.ipynb)
 - [Slowly varying nozzle](../examples/moc.nozzle.ipynb)
+- [Bump marcher comparison and crossing limit](../examples/moc.bump.ipynb)
