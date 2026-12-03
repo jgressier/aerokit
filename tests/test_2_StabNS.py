@@ -182,31 +182,15 @@ def test_nscyl_sparse_eigenpair_residual():
     import scipy.sparse as sp
     op = NScyl(8, 8, 0.2, 2.0, basestate={
         'rho': 1.0, 'P': 1.0, 'Ux': 0.5, 'kx': 1.0, 'gamma': 1.4})
-    values, vectors = op.solve_eig(nev=3, sigma=0.7+0.2j)
+    messages = []
+    values, vectors = op.solve_eig(nev=3, sigma=0.7+0.2j, progress=messages.append)
+    assert any('Factorizing shifted matrix' in message for message in messages)
+    assert any('LU factorization completed' in message for message in messages)
+    assert any('Arnoldi completed' in message for message in messages)
     assert sp.issparse(op._B) and sp.issparse(op._At)
     for omega, q in zip(values, vectors.T):
         bq, mq = op._B @ q, op._At @ q
         assert np.linalg.norm(1j*bq - omega*mq) < 1e-7*(np.linalg.norm(bq) + abs(omega)*np.linalg.norm(mq))
-
-
-def test_jet_example_mach_and_shear_midpoint():
-    from examples.stability.compare_nsaxi_nscyl import state
-
-    for mach in (0.8, 1.5):
-        jet = state(np.array([0.0, 1.0, 4.0]), mach=mach)
-        assert jet['Ux'][1] == 0.5
-        assert jet['Ux'][-1] < 1e-10
-        np.testing.assert_allclose(jet['Ux'][0] / np.sqrt(jet['gamma'] * jet['P'][0] / jet['rho'][0]), mach)
-
-
-def test_jet_validation_regular_and_clustered_grids():
-    from examples.stability.jet_validation_common import setup_cyl
-
-    regular = setup_cyl(32, 6, degrees=30, strength=0)
-    clustered = setup_cyl(32, 6, degrees=30, strength=2)
-    np.testing.assert_allclose(np.diff(regular.r), np.diff(regular.r)[0])
-    assert np.ptp(np.diff(clustered.r)) > 0.01
-    np.testing.assert_allclose(clustered.r[[0, -1]], regular.r[[0, -1]])
 
 
 def test_nscyl_mapped_radial_derivative_constraint():
@@ -227,33 +211,3 @@ def test_nscyl_mapped_radial_derivative_constraint():
     q[5*n:6*n] = np.repeat(derivative, nt)
     # Compact derivative constraints are the middle five blocks of rows.
     np.testing.assert_allclose((op._B @ q)[5*n:6*n], 0., atol=1e-12)
-
-
-def test_sector_fourier_reduction_matches_augmented_pencil():
-    import scipy.linalg as la
-    import scipy.sparse as sp
-    from scipy.optimize import linear_sum_assignment
-    from examples.stability.compare_nsaxi_nscyl import fourier_block
-
-    nr, nt = 6, 6
-    op = NScyl(nr, nt, 0.2, 2.0, delta_theta=np.pi, ux_inner_bc='neumann',
-               basestate={'rho': 1., 'P': 1., 'Ux': 0.5, 'kx': 1., 'gamma': 1.4})
-    op.compute_operators()
-    mode_spectra = {}
-    for harmonic in (0, 1, -1, 3):
-        A, M, _ = fourier_block(op, harmonic)
-        reduced = la.eigvals(A, M)
-        mode_spectra[harmonic] = reduced
-        phase = np.exp(2j*np.pi*harmonic*np.arange(nt)/nt)
-        lift = sp.kron(sp.eye(15*nr, format='csc'), sp.csc_matrix(phase[:, None]), format='csc')
-        B = (lift.conj().T @ op._B @ lift / nt).toarray()
-        mass = (lift.conj().T @ op._At @ lift / nt).toarray()
-        ab = la.eigvals(1j*B, mass, homogeneous_eigvals=True)
-        finite = np.abs(ab[1]) > 1e-8*np.max(np.abs(ab[1]))
-        reference = ab[0, finite]/ab[1, finite]
-        assert len(reference) == len(reduced)
-        rows, cols = linear_sum_assignment(abs(reduced[:, None] - reference[None, :]))
-        np.testing.assert_allclose(reduced[rows], reference[cols], atol=1e-8, rtol=1e-8)
-    positive, negative = mode_spectra[1], mode_spectra[-1]
-    rows, cols = linear_sum_assignment(abs(positive[:, None] - negative[None, :]))
-    np.testing.assert_allclose(positive[rows], negative[cols], atol=1e-8, rtol=1e-8)

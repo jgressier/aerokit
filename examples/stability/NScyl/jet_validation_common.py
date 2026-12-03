@@ -79,13 +79,24 @@ def setup_cyl(nr, ntheta, degrees=180, rmin=0.02, rmax=10., mach=0.8,
 
 
 def kh_pair(nr, nr_axi, ntheta, degrees, m=0, rmin=0.02, rmax=10., mach=0.8,
-            thickness=0.2, kx=1., strength=2., width=0.5, reference=None):
-    """Compute candidate mode pair, continuing closest to reference if supplied."""
-    two = setup_cyl(nr, ntheta, degrees, rmin, rmax, mach, thickness, kx, strength, width)
-    two.compute_operators()
-    one = NSaxi(nr_axi, rmin=0, rmax=rmax)
-    one.set_basestate(state(one.r, m, mach, thickness, kx))
-    vals1, vecs1 = one.solve_eig(finite_only=True)
+            thickness=0.2, kx=1., strength=2., width=0.5, reference=None,
+            nev=12, min_mode_fraction=0.5, ux_inner_bc='neumann'):
+    """Match an NSaxi mode to a global NScyl eigenpair after angular FFT.
+
+    No Fourier subspace is imposed on the global solve. Frequencies are
+    targeted near the 1D candidate; an eigenpair is accepted only if its
+    physical-variable angular energy contains enough of |m|. For m>0 the
+    +m and -m energies are combined, since they may mix in a degenerate
+    eigenspace. The returned radial profile is the stronger Fourier component.
+    """
+    print('KH comparison m={}, NScyl nr={} ntheta={}, NSaxi nr={}: assembling operators'.format(
+        m, nr, ntheta, nr_axi), flush=True)
+    cyl = setup_cyl(nr, ntheta, degrees, rmin, rmax, mach, thickness, kx, strength, width, ux_inner_bc)
+    cyl.compute_operators()
+    axi = NSaxi(nr_axi, rmin=0, rmax=rmax)
+    axi.set_basestate(state(axi.r, m, mach, thickness, kx))
+    print('Solving NSaxi m={} reference spectrum'.format(m), flush=True)
+    vals1, vecs1 = axi.solve_eig(finite_only=True)
     if reference is None:
         i1 = select_kh(vals1, kx)
     else:
@@ -96,26 +107,57 @@ def kh_pair(nr, nr_axi, ntheta, degrees, m=0, rmin=0.02, rmax=10., mach=0.8,
     step = 360/degrees
     if not np.isclose(m/step, round(m/step)) or abs(m/step) >= ntheta/2:
         raise ValueError('m is not a resolved periodic sector harmonic')
-    A, M, transform = fourier_block(two, int(round(m/step)))
-    vals2, vecs2 = la.eig(A, M)
-    valid = np.isfinite(vals2) & (vals2.imag > 0)
-    if not np.any(valid):
-        raise ValueError('no growing NScyl eigenvalue in this sector')
-    indices = np.flatnonzero(valid)
-    i2 = indices[np.argmin(abs(vals2[indices] - vals1[i1]))]
-    q2 = transform @ vecs2[:, i2]
-    ar, br = two.radial.matrices(1)
-    at, bt = two.angular.matrices(1)
-    phase = np.exp(1j*m*two.theta)
-    phase_derivative = spla.spsolve(at, bt @ phase)
-    qradial = np.array([spla.spsolve(ar, br @ row) for row in q2.reshape(5, nr)])
-    full = np.concatenate(((q2.reshape(5, nr, 1)*phase).ravel(),
-                           (qradial[:, :, None]*phase).ravel(),
-                           (q2.reshape(5, nr, 1)*phase_derivative).ravel()))
-    bq, mq = two._B @ full, two._At @ full
-    residual = np.linalg.norm(1j*bq - vals2[i2]*mq)/(np.linalg.norm(bq)+abs(vals2[i2])*np.linalg.norm(mq))
-    return dict(one=one, two=two, omega1=vals1[i1], omega2=vals2[i2],
-                q1=vecs1[:, i1], q2=q2, m=m, residual2=residual)
+    sigma = vals1[i1] + 0.02j
+    print('Solving global NScyl problem near NSaxi candidate {}'.format(vals1[i1]), flush=True)
+    vals2, vecs2 = cyl.solve_eig(nev=nev, sigma=sigma,
+                                 progress=lambda message: print('  ' + message, flush=True))
+    print('Analysing angular content of {} global eigenpairs'.format(len(vals2)), flush=True)
+    harmonic = int(round(m/step))
+    targets = [harmonic % ntheta] if m == 0 else [harmonic % ntheta, (-harmonic) % ntheta]
+    candidates = []
+    unexamined = set(np.flatnonzero(np.isfinite(vals2) & (vals2.imag > 0)).tolist())
+    while unexamined:
+        j = min(unexamined, key=lambda index: abs(vals2[index] - vals1[i1]))
+        # The centred angular operator has an m=0/Nyquist degeneracy; ARPACK
+        # can return arbitrary mixtures. Only combine eigenvectors with nearly
+        # equal eigenvalues, then verify the resulting full-pencil residual.
+        group = sorted(k for k in unexamined if abs(vals2[k]-vals2[j]) <= 1e-8*max(1., abs(vals2[j])))
+        unexamined.difference_update(group)
+        basis = vecs2[:, group]
+        physical = basis[:5*cyl.dim, :]
+        U, singular, Vh = la.svd(physical, full_matrices=False)
+        rank = np.count_nonzero(singular > singular[0]*1e-10)
+        if not rank:
+            continue
+        U, singular, Vh = U[:, :rank], singular[:rank], Vh[:rank, :]
+        angular = np.fft.fft(U.reshape(5, nr, ntheta, rank), axis=2) / np.sqrt(ntheta)
+        target = angular[:, :, targets, :].reshape(-1, rank)
+        _, rotation = la.eigh(target.conj().T @ target)
+        coefficients_basis = Vh.conj().T @ (rotation[:, -1] / singular)
+        full = basis @ coefficients_basis
+        full /= np.linalg.norm(full)
+        bq, mq = cyl._B @ full, cyl._At @ full
+        denom = np.vdot(mq, mq)
+        if abs(denom) == 0:
+            continue
+        omega = np.vdot(mq, 1j*bq)/denom
+        residual = np.linalg.norm(1j*bq - omega*mq)/(np.linalg.norm(bq)+abs(omega)*np.linalg.norm(mq))
+        physical = full[:5*cyl.dim].reshape(5, nr, ntheta)
+        coefficients = np.fft.fft(physical, axis=2) / ntheta
+        energy = np.sum(abs(coefficients)**2, axis=(0, 1))
+        fraction = energy[targets].sum()/energy.sum()
+        if fraction >= min_mode_fraction and residual < 1e-7:
+            candidates.append((omega, full, residual, fraction, coefficients, energy))
+    if not candidates:
+        raise ValueError('global solve found no growing |m|={} candidate with angular fraction >= {:.2f}; increase nev or adjust shift'.format(m, min_mode_fraction))
+    omega2, full, residual, fraction, coefficients, energy = min(candidates, key=lambda item: abs(item[0] - vals1[i1]))
+    dominant = targets[np.argmax(energy[targets])]
+    q2 = coefficients[:, :, dominant].reshape(5*nr)
+    m_dominant = int(np.fft.fftfreq(ntheta)[dominant]*ntheta)*step
+    return dict(axi=axi, cyl=cyl, omega1=vals1[i1], omega2=omega2,
+                q1=vecs1[:, i1], q2=q2, m=m, residual2=residual,
+                angular_fraction=fraction, dominant_m=m_dominant,
+                global_vector=full, global_values=vals2, shift=sigma)
 
 
 def convergence(levels, modes, ntheta, degrees, nr_axi_factor=2, **params):
@@ -133,9 +175,9 @@ def convergence(levels, modes, ntheta, degrees, nr_axi_factor=2, **params):
                 continue
             reference = pair['omega1']
             results[m].append(pair)
-            print('m={} nr={} nr_axi={} NSaxi={} NScyl={} |difference|={:.3e} residual={:.2e}'.format(
+            print('m={} nr={} nr_axi={} NSaxi={} NScyl={} |difference|={:.3e} residual={:.2e} angular fraction={:.1%} dominant m={:g}'.format(
                 m, nr, nr_axi_factor*nr+1, pair['omega1'], pair['omega2'],
-                abs(pair['omega1']-pair['omega2']), pair['residual2']), flush=True)
+                abs(pair['omega1']-pair['omega2']), pair['residual2'], pair['angular_fraction'], pair['dominant_m']), flush=True)
     return results
 
 
@@ -146,7 +188,7 @@ def plot_convergence(results):
         if not pairs:
             continue
         for key, style, label in (('omega1', 'o-', 'NSaxi'), ('omega2', 's--', 'NScyl')):
-            n = [p['one'].dim if key == 'omega1' else p['two'].nr for p in pairs]
+            n = [p['axi'].dim if key == 'omega1' else p['cyl'].nr for p in pairs]
             omega = np.array([p[key] for p in pairs])
             axes[0].plot(n, omega.real, style, label='{} m={}'.format(label, m))
             axes[1].plot(n, omega.imag, style, label='{} m={}'.format(label, m))
@@ -167,7 +209,7 @@ def plot_grid_comparison(sets):
         pairs = results.get(0, [])
         if not pairs:
             continue
-        n = np.array([pair['two'].nr for pair in pairs])
+        n = np.array([pair['cyl'].nr for pair in pairs])
         omega = np.array([pair['omega2'] for pair in pairs])
         for ax, y in zip(axes[:2], (omega.real, omega.imag)):
             ax.plot(n, y, 's--', color=colors[grid], label='NScyl ' + grid)
@@ -177,7 +219,7 @@ def plot_grid_comparison(sets):
             axes[2].annotate(str(nr), (value.real, value.imag), xytext=(4, 4), textcoords='offset points')
     pairs = next((result.get(0, []) for result in sets.values() if result.get(0)), [])
     if pairs:
-        n = np.array([pair['one'].dim for pair in pairs])
+        n = np.array([pair['axi'].dim for pair in pairs])
         omega = np.array([pair['omega1'] for pair in pairs])
         for ax, y in zip(axes[:2], (omega.real, omega.imag)):
             ax.plot(n, y, 'x-', color='black', label='NSaxi')
@@ -197,17 +239,17 @@ def plot_grid_comparison(sets):
 def plot_mesh_spacing(sets):
     """Plot Δr between adjacent nodes at their midpoints on the finest common grid."""
     import matplotlib.pyplot as plt
-    common = set.intersection(*(set(pair['two'].nr for pair in sets[name].get(0, []))
+    common = set.intersection(*(set(pair['cyl'].nr for pair in sets[name].get(0, []))
                                 for name in ('regular', 'clustered')))
     if not common:
         raise ValueError('no common successful radial resolution for mesh comparison')
     finest = max(common)
-    regular = next(pair for pair in sets['regular'][0] if pair['two'].nr == finest)
-    clustered = next(pair for pair in sets['clustered'][0] if pair['two'].nr == finest)
+    regular = next(pair for pair in sets['regular'][0] if pair['cyl'].nr == finest)
+    clustered = next(pair for pair in sets['clustered'][0] if pair['cyl'].nr == finest)
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.5), constrained_layout=True)
-    for op, label in ((regular['two'], 'NScyl regular'),
-                      (clustered['two'], 'NScyl clustered'),
-                      (clustered['one'], 'NSaxi Chebyshev')):
+    for op, label in ((regular['cyl'], 'NScyl regular'),
+                      (clustered['cyl'], 'NScyl clustered'),
+                      (clustered['axi'], 'NSaxi Chebyshev')):
         r = np.asarray(op.r)
         spacing = np.diff(r)
         midpoint = (r[:-1] + r[1:])/2
@@ -220,7 +262,7 @@ def plot_mesh_spacing(sets):
         ax.grid(True, which='both', alpha=0.3)
     axes[0].set_title('Full radial domain')
     axes[1].set_title('Jet shear-layer region')
-    axes[1].set_xlim(0, min(2., clustered['two'].r[-1]))
+    axes[1].set_xlim(0, min(2., clustered['cyl'].r[-1]))
     axes[0].legend(fontsize='small')
     fig.suptitle('Radial spacing on finest common validation level')
     return fig
@@ -230,9 +272,9 @@ def plot_mode_pair(pair):
     """Compare independently normalised primitive-variable magnitudes."""
     import matplotlib.pyplot as plt
     fig, axes = plt.subplots(2, 2, figsize=(10, 7), constrained_layout=True)
-    one, two = pair['one'], pair['two']
+    axi, cyl = pair['axi'], pair['cyl']
     for ax, component, label in zip(axes.flat, (1, 2, 0, 'p'), (r'$u_x$', r'$u_r$', r'$\rho$', r'$p$')):
-        for op, q, name in ((one, pair['q1'], 'NSaxi'), (two, pair['q2'], 'NScyl')):
+        for op, q, name in ((axi, pair['q1'], 'NSaxi'), (cyl, pair['q2'], 'NScyl')):
             n = len(op.r)
             rho = op._basestate['rho']
             pressure = op._basestate['P']

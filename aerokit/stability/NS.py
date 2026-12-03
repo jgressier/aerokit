@@ -15,6 +15,7 @@ Available functions
 """
 
 import numpy as np
+from time import perf_counter
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 from aerokit.common.numcompactfd import CompactFiniteDifference
@@ -310,14 +311,32 @@ class NScyl(LinOperator):
         self._B.eliminate_zeros()
         self._At = sp.vstack((mass, sp.csr_matrix((10*n, 15*n))), format='csc')
 
-    def solve_eig(self, nev=12, sigma=0.5+0.1j, tol=1e-9, maxiter=None):
-        """Find eigenvalues near complex frequency sigma using sparse shift-invert."""
+    def solve_eig(self, nev=12, sigma=0.5+0.1j, tol=1e-9, maxiter=None, progress=None):
+        """Find eigenvalues near sigma; optionally report progress through a callback."""
         if self._B is None:
             self.compute_operators()
         K = 1j*self._B
+        if progress is not None:
+            progress('Factorizing shifted matrix {} (sigma={})'.format(K.shape, sigma))
+        start = perf_counter()
         lu = spla.splu((K - sigma*self._At).tocsc())
-        op = spla.LinearOperator(K.shape, matvec=lambda v: lu.solve(self._At @ v), dtype=complex)
+        if progress is not None:
+            progress('LU factorization completed in {:.2f}s; starting Arnoldi (nev={})'.format(perf_counter()-start, nev))
+        start = perf_counter()
+        solves = 0
+
+        def apply_shift_invert(v):
+            nonlocal solves
+            result = lu.solve(self._At @ v)
+            solves += 1
+            if progress is not None and solves % 50 == 0:
+                progress('Arnoldi: {} shifted solves in {:.2f}s'.format(solves, perf_counter()-start))
+            return result
+
+        op = spla.LinearOperator(K.shape, matvec=apply_shift_invert, dtype=complex)
         mu, vectors = spla.eigs(op, k=nev, which='LM', tol=tol, maxiter=maxiter)
+        if progress is not None:
+            progress('Arnoldi completed: {} shifted solves in {:.2f}s'.format(solves, perf_counter()-start))
         self._vals = sigma + 1/mu
         self._vects = vectors
         return self._vals, self._vects

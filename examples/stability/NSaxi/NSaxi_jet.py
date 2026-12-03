@@ -15,8 +15,8 @@ import sys
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-# Allow ``python examples/stability/temporal_round_jet_nsaxi.py`` from a checkout.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+# Import this checkout when the script is run directly.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from aerokit.stability.NS import NSaxi
 from aerokit.common.mapping import SemiInfiniteAlgebraicMapping

@@ -1,14 +1,18 @@
 """Small-sector m=0 jet validation with radial grid refinement.
 
-Run: python -m examples.stability.validate_jet_small_sector --degrees 30
+Run: python -m examples.stability.NScyl.validate_jet_small_sector --degrees 30
 NSaxi includes the axis; NScyl has rmin>0 and different inner conditions.
-The Fourier block is an exact restriction of the axisymmetric 2D operator,
-not an independent 2D calculation. Candidate tracking uses frequency proximity.
+The 2D problem is solved globally near the 1D KH candidate; its angular
+Fourier content is analysed after the solve. Candidate tracking uses frequency
+proximity and an angular-energy threshold.
 """
 import argparse
 from pathlib import Path
+import sys
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import matplotlib.pyplot as plt
-from examples.stability.jet_validation_common import convergence, plot_grid_comparison, plot_mesh_spacing, plot_mode_pair
+from examples.stability.NScyl.jet_validation_common import convergence, plot_grid_comparison, plot_mesh_spacing, plot_mode_pair
 
 
 def main():
@@ -23,6 +27,8 @@ def main():
     p.add_argument('--kx', type=float, default=1.)
     p.add_argument('--cluster-strength', type=float, default=2.)
     p.add_argument('--cluster-width', type=float, default=0.5)
+    p.add_argument('--nev', type=int, default=12, help='number of global eigenpairs near the 1D candidate')
+    p.add_argument('--min-mode-fraction', type=float, default=0.5, help='minimum target angular energy fraction')
     p.add_argument('--save', help='save convergence figure')
     p.add_argument('--no-plot', action='store_true')
     a = p.parse_args()
@@ -31,7 +37,8 @@ def main():
         print('\n{} compact radial grid:'.format(name), flush=True)
         sets[name] = convergence(a.levels, [0], a.ntheta, a.degrees, rmin=a.rmin, rmax=a.rmax,
                                  mach=a.mach, thickness=a.thickness, kx=a.kx,
-                                 strength=strength, width=a.cluster_width)
+                                 strength=strength, width=a.cluster_width,
+                                 nev=a.nev, min_mode_fraction=a.min_mode_fraction)
     print('Different axis/inner boundaries; candidate proximity is not a convergence proof.')
     if not a.no_plot:
         fig = plot_grid_comparison(sets)
