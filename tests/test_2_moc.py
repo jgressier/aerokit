@@ -405,3 +405,16 @@ def test_reconstructed_uniform_characteristics_have_mach_line_slopes():
             for x_path, y_path in paths
         ])
         assert slopes == pytest.approx(sign * expected_slope, abs=2.0e-12)
+
+
+def test_characteristic_paths_seed_walls_uniformly_in_physical_x():
+    x = 0.2 * (1.0 - np.cos(np.linspace(0.0, np.pi, 81)))
+    result = MOC2D(Wall.line(0.0), Wall.line(1.0)).solve(
+        x, np.linspace(0.0, 1.0, 11), State2DMach(Mach=2.0)
+    )
+    for family, wall in (("C+", 1.0), ("C-", 0.0)):
+        paths = characteristic_paths(result, family, point_skip=5, wall_seed_count=3)
+        wall_seeds = sorted(xp[0] for xp, yp in paths if yp[0] == wall and xp[0] < x[-1])
+        assert wall_seeds == pytest.approx([0.1, 0.2, 0.3], abs=np.max(np.diff(x)))
+    with pytest.raises(ValueError, match="wall_seed_count"):
+        characteristic_paths(result, "C+", wall_seed_count=0)

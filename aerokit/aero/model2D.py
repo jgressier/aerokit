@@ -149,6 +149,16 @@ class State2DMach(__state):
     def Vmag(self):
         return self.Mach * self.asound()
 
+    @property
+    def ux(self):
+        """Velocity component along x; the flow angle is in degrees."""
+        return self.Vmag() * deg.cos(self.angle)
+
+    @property
+    def uy(self):
+        """Velocity component along y; the flow angle is in degrees."""
+        return self.Vmag() * deg.sin(self.angle)
+
     def KinE(self):
         return .5 * self.Vmag()**2
 

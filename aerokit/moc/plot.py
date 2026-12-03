@@ -245,7 +245,8 @@ class MOCProgressAnimator:
             self.ax.figure.canvas.draw()
 
 
-def characteristic_paths(result, family, station_skip=8, point_skip=4):
+def characteristic_paths(result, family, station_skip=8, point_skip=4,
+                         wall_seed_count=None):
     """Reconstruct continuous characteristic paths by backtracking foot maps.
 
     Paths are seeded on the outlet and on the boundary through which the
@@ -266,9 +267,21 @@ def characteristic_paths(result, family, station_skip=8, point_skip=4):
     if seeds and seeds[-1][1] != outlet_points[-1]:
         seeds.append((nstation - 1, outlet_points[-1]))
     boundary_point = npoint - 1 if family == "C+" else 0
+    if wall_seed_count is None:
+        boundary_stations = range(station_skip, nstation, station_skip)
+    else:
+        if not isinstance(wall_seed_count, (int, np.integer)) or wall_seed_count < 1:
+            raise ValueError("wall_seed_count must be a positive integer")
+        valid_stations = np.flatnonzero(np.isfinite(x_grid[:, boundary_point]))
+        boundary_x = x_grid[valid_stations, boundary_point]
+        targets = np.linspace(boundary_x[0], boundary_x[-1], wall_seed_count + 2)[1:-1]
+        boundary_stations = np.unique([
+            valid_stations[np.argmin(np.abs(boundary_x - target))]
+            for target in targets
+        ])
     seeds.extend(
         (station, boundary_point)
-        for station in range(station_skip, nstation, station_skip)
+        for station in boundary_stations
         if np.isfinite(x_grid[station, boundary_point])
     )
 
@@ -307,7 +320,7 @@ def characteristic_paths(result, family, station_skip=8, point_skip=4):
 
 
 def plot_characteristic_mesh(ax, result, station_skip=1, point_skip=1,
-                             linewidth=0.45, alpha=0.55):
+                             linewidth=0.45, alpha=0.55, wall_seed_count=None):
     """Draw reconstructed continuous C+ and C- characteristic families.
 
     Parameters
@@ -320,6 +333,9 @@ def plot_characteristic_mesh(ax, result, station_skip=1, point_skip=1,
         Sampling strides used to keep dense meshes legible.
     linewidth, alpha:
         Matplotlib line styling applied to both characteristic families.
+    wall_seed_count:
+        If provided, seed this many paths approximately uniformly in physical
+        x on each outgoing wall instead of using ``station_skip``.
     """
     styles = {
         "C+": ("tab:red", r"$C^+$"),
@@ -328,7 +344,7 @@ def plot_characteristic_mesh(ax, result, station_skip=1, point_skip=1,
     for family, (color, label) in styles.items():
         for x_path, y_path in characteristic_paths(
             result, family, station_skip=station_skip,
-            point_skip=point_skip,
+            point_skip=point_skip, wall_seed_count=wall_seed_count,
         ):
             ax.plot(
                 x_path, y_path, color=color, linewidth=linewidth,
