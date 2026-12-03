@@ -1,8 +1,7 @@
 """Smooth Gaussian bump in the planar simple-wave regime.
 
-The geometry is based on ``notebooks/aero/Caract-02-smooth wall.ipynb``.  Its
-amplitude is reduced from 0.1 to 0.05 so the first theoretical C+ intersection
-lies downstream of the plotted domain.  A high solid top-wall solution is
+The geometry is based on ``notebooks/aero/Caract-02-smooth wall.ipynb``.
+A high solid top-wall solution is
 compared with a compact nonreflecting-boundary solution and simple-wave theory.
 """
 
@@ -20,7 +19,7 @@ if str(repository_root) not in sys.path:
 from aerokit.aero import Supersonic as sup
 from aerokit.aero import degree as deg
 from aerokit.moc import (
-    MOC2D, NonReflectingBoundary, Wall, interpolate_line,
+    MOC2D, NonReflectingBoundary, PlanarSimpleWave, Wall, interpolate_line,
 )
 from aerokit.aero.model2D import State2DMach
 from _plot import plot_mach_field, plot_mesh

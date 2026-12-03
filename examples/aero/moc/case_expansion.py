@@ -13,7 +13,7 @@ if str(repository_root) not in sys.path:
 from aerokit.aero import Supersonic as sup
 from aerokit.aero import degree as deg
 from aerokit.moc import (
-    MOC2D, NonReflectingBoundary, Wall, interpolate_line,
+    MOC2D, NonReflectingBoundary, PlanarSimpleWave, Wall, interpolate_line,
 )
 from aerokit.aero.model2D import State2DMach
 from _plot import plot_mach_field, plot_mesh
