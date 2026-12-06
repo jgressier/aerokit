@@ -57,13 +57,22 @@ class CharacNet:
         Stop after the first boundary-inclusive front lying entirely at or
         downstream of this coordinate.  The front count passed to
         :meth:`MOC2D.solve` then acts as a safety limit.
+    iteration_policy : {"raise", "accept"}, optional
+        On reaching the local iteration limit without convergence, either
+        raise an error (default) or accept the last iterate. Accepted nodes are
+        recorded in ``MOCResult.unconverged``. Geometric and physical validity
+        checks still apply; accepting an iterate does not guarantee accuracy.
     """
 
-    def __init__(self, x0=0.0, x_stop=None):
+    def __init__(self, x0=0.0, x_stop=None, iteration_policy="raise"):
         self.x0 = float(x0)
         self.x_stop = None if x_stop is None else float(x_stop)
         if self.x_stop is not None and self.x_stop <= self.x0:
             raise ValueError("x_stop must be downstream of x0")
+        if iteration_policy not in ("raise", "accept"):
+            raise ValueError("iteration_policy must be 'raise' or 'accept'")
+        self.iteration_policy = iteration_policy
+        self._unconverged = []
 
     @staticmethod
     def _line_intersection(plus, plus_slope, minus, minus_slope, tolerance):
@@ -93,7 +102,8 @@ class CharacNet:
             (xm, ym), deg.tan(minus_parent_angle), solver.tolerance,
         )
 
-        for _ in range(solver.max_iterations):
+        converged = False
+        for iteration_count in range(1, solver.max_iterations + 1):
             plus_angle = 0.5 * (
                 plus_parent_angle
                 + solver.kernel.characteristic_angle(
@@ -111,10 +121,12 @@ class CharacNet:
                 (xm, ym), deg.tan(minus_angle), solver.tolerance,
             )
             k_plus = k_plus_parent + solver.kernel.source_increment(
-                xp, x_new, yp, y_new, theta_guess, mach_guess, "C+"
+                xp, x_new, yp, y_new, 0.5 * (theta_plus + theta_guess),
+                0.5 * (mach_plus + mach_guess), "C+"
             )
             k_minus = k_minus_parent + solver.kernel.source_increment(
-                xm, x_new, ym, y_new, theta_guess, mach_guess, "C-"
+                xm, x_new, ym, y_new, 0.5 * (theta_minus + theta_guess),
+                0.5 * (mach_minus + mach_guess), "C-"
             )
             theta_new, mach_new = solver.kernel.state_from_invariants(
                 k_plus, k_minus
@@ -124,15 +136,22 @@ class CharacNet:
                 abs(theta_new - theta_guess), abs(mach_new - mach_guess),
             )
             if difference < solver.tolerance:
+                converged = True
                 break
             x_guess, y_guess = x_new, y_new
             theta_guess, mach_guess = theta_new, mach_new
         else:
-            raise RuntimeError("CharacNet interior-point iteration did not converge")
+            if self.iteration_policy == "raise":
+                raise RuntimeError("CharacNet interior-point iteration did not converge")
 
+        if not np.all(np.isfinite([x_new, y_new, theta_new, mach_new, difference])):
+            raise ValueError("non-finite CharacNet interior-point iterate")
         if x_new <= max(xp, xm) + solver.tolerance:
             raise ValueError("characteristic intersection does not advance downstream")
-        return x_new, y_new, theta_new, mach_new
+        if not converged:
+            self._unconverged.append(dict(kind="interior", x=x_new, y=y_new,
+                                          residual=difference, iterations=iteration_count))
+        return x_new, y_new, theta_new, mach_new, iteration_count
 
     @staticmethod
     def _boundary_tangent(boundary, x):
@@ -159,19 +178,22 @@ class CharacNet:
         x_guess = xp + (wall_y - yp) / denominator
         theta_guess, mach_guess = theta_parent, mach_parent
 
-        for _ in range(solver.max_iterations):
+        converged = False
+        for iteration_count in range(1, solver.max_iterations + 1):
             y_guess = float(boundary.ordinate(x_guess))
             if prescribed_invariant is None:
                 theta_wall = self._boundary_tangent(boundary, x_guess)
                 invariant = invariant_parent + solver.kernel.source_increment(
-                    xp, x_guess, yp, y_guess, theta_guess, mach_guess, family
+                    xp, x_guess, yp, y_guess, 0.5 * (theta_parent + theta_guess),
+                    0.5 * (mach_parent + mach_guess), family
                 )
                 theta_new, mach_new = solver.kernel.state_from_wall(
                     theta_wall, invariant, family
                 )
             else:
                 incoming = invariant_parent + solver.kernel.source_increment(
-                    xp, x_guess, yp, y_guess, theta_guess, mach_guess, family
+                    xp, x_guess, yp, y_guess, 0.5 * (theta_parent + theta_guess),
+                    0.5 * (mach_parent + mach_guess), family
                 )
                 outgoing = float(prescribed_invariant(x_guess))
                 if family == "C+":
@@ -197,19 +219,28 @@ class CharacNet:
                 abs(mach_new - mach_guess),
             )
             if difference < solver.tolerance:
+                converged = True
                 break
             x_guess = x_new
             theta_guess, mach_guess = theta_new, mach_new
         else:
-            raise RuntimeError("CharacNet boundary-point iteration did not converge")
+            if self.iteration_policy == "raise":
+                raise RuntimeError("CharacNet boundary-point iteration did not converge")
 
+        if not np.all(np.isfinite([x_new, theta_new, mach_new, difference])):
+            raise ValueError("non-finite CharacNet boundary-point iterate")
         if x_new <= xp + solver.tolerance:
             raise ValueError("boundary intersection does not advance downstream")
-        return x_new, float(boundary.ordinate(x_new)), theta_new, mach_new
+        if not converged:
+            self._unconverged.append(dict(kind="boundary", x=x_new,
+                                          y=float(boundary.ordinate(x_new)),
+                                          residual=difference, iterations=iteration_count))
+        return x_new, float(boundary.ordinate(x_new)), theta_new, mach_new, iteration_count
 
     def solve(self, solver, nfront, inlet_y, inlet_state, check=True,
               animate=False):
         """Build up to ``nfront`` natural characteristic fronts."""
+        self._unconverged = []
         if not isinstance(nfront, (int, np.integer)) or nfront < 2:
             raise ValueError("CharacNet requires nfront to be an integer >= 2")
         if animate is True:
@@ -263,6 +294,7 @@ class CharacNet:
         cplus[0], cminus[0] = solver.kernel.invariants(theta0, mach0)
         cplus_foot_y = np.full(shape, np.nan)
         cminus_foot_y = np.full(shape, np.nan)
+        iterations = np.full(shape, -1, dtype=int)
         crossings = []
 
         if progress is not None:
@@ -288,7 +320,7 @@ class CharacNet:
                     )
                     (
                         x[station, point], y[station, point],
-                        theta[station, point], mach[station, point],
+                        theta[station, point], mach[station, point], iterations[station, point],
                     ) = self._interior_point(
                         solver, plus_parent, minus_parent
                     )
@@ -303,7 +335,7 @@ class CharacNet:
                 )
                 (
                     x[station, 0], y[station, 0],
-                    theta[station, 0], mach[station, 0],
+                    theta[station, 0], mach[station, 0], iterations[station, 0],
                 ) = self._boundary_point(
                     solver, solver.bottom, bottom_parent, "C-"
                 )
@@ -324,7 +356,7 @@ class CharacNet:
                     )
                     (
                         x[station, point], y[station, point],
-                        theta[station, point], mach[station, point],
+                        theta[station, point], mach[station, point], iterations[station, point],
                     ) = self._interior_point(
                         solver, plus_parent, minus_parent
                     )
@@ -344,7 +376,7 @@ class CharacNet:
                 )
                 (
                     x[station, -1], y[station, -1],
-                    theta[station, -1], mach[station, -1],
+                    theta[station, -1], mach[station, -1], iterations[station, -1],
                 ) = self._boundary_point(
                     solver, solver.top, top_parent, "C+", prescribed
                 )
@@ -419,11 +451,13 @@ class CharacNet:
         theta = theta[:ncomputed]
         cplus_foot_y = cplus_foot_y[:ncomputed]
         cminus_foot_y = cminus_foot_y[:ncomputed]
+        iterations = iterations[:ncomputed]
 
         rho, p = solver.kernel.thermodynamic_fields(mach, pt0, rtt0, eta)
         return MOCResult(
             x, y, mach, theta, rho, p, cplus_foot_y, cminus_foot_y,
-            crossings, solver.geometry, solver.gamma,
+            crossings, solver.geometry, solver.gamma, iterations,
+            unconverged=list(self._unconverged),
         )
 
 

@@ -48,6 +48,69 @@ def test_vertical_front_is_the_default_marcher():
     assert isinstance(solver.marcher, VerticalFront)
 
 
+def test_vertical_front_records_iterative_and_direct_points():
+    npoint, nstation = 7, 5
+    result = MOC2D(Wall.line(0), Wall.line(1)).solve(
+        np.linspace(0, 0.1, nstation), np.linspace(0, 1, npoint),
+        State2DMach(Mach=2),
+    )
+    assert result.iterations.shape == result.mach.shape
+    assert np.all(result.iterations[0] == -1)
+    assert np.all(result.iterations[1:, 1:-1] == 1)
+    assert np.all(result.iterations[1:, [0, -1]] == 0)
+    assert result.iteration_statistics() == {
+        "count": 20, "direct": 8, "min": 1, "mean": 1.0, "max": 1,
+    }
+
+
+def test_characnet_records_iterations_on_valid_nodes():
+    result = MOC2D(Wall.line(0), Wall.line(1), marcher=CharacNet()).solve(
+        5, np.linspace(0, 1, 7), State2DMach(Mach=2),
+    )
+    assert np.all(result.iterations[0] == -1)
+    assert np.all(result.iterations[1:][np.isfinite(result.x[1:])] == 1)
+    assert np.all(result.iterations[~np.isfinite(result.x)] == -1)
+    assert result.iteration_statistics() == {
+        "count": 26, "direct": 0, "min": 1, "mean": 1.0, "max": 1,
+    }
+
+
+def test_characnet_iteration_limit_can_accept_and_report_last_iterate():
+    inlet_y = np.linspace(0, 1, 11)
+    state = State2DMach(Mach=2)
+    def solver(policy):
+        return MOC2D(Wall.axis(), Wall.line(1, 5), max_iterations=1,
+                     marcher=CharacNet(iteration_policy=policy))
+
+    with pytest.raises(RuntimeError, match="iteration did not converge"):
+        solver("raise").solve(5, inlet_y, state)
+    relaxed = solver("accept")
+    result = relaxed.solve(5, inlet_y, state)
+    assert result.unconverged
+    assert all(point["iterations"] == 1 and point["residual"] > relaxed.tolerance
+               for point in result.unconverged)
+    # Diagnostics belong to one solve, even if the marcher is reused.
+    again = relaxed.solve(5, inlet_y, state)
+    assert len(again.unconverged) == len(result.unconverged)
+    assert np.isfinite(result.mach[np.isfinite(result.x)]).all()
+
+
+def test_characnet_iteration_policy_validation():
+    with pytest.raises(ValueError, match="iteration_policy"):
+        CharacNet(iteration_policy="skip")
+    with pytest.raises(ValueError, match="max_iterations"):
+        MOC2D(Wall.axis(), Wall.line(1), max_iterations=0)
+
+
+def test_characnet_accept_policy_does_not_bypass_geometry_checks():
+    marcher = CharacNet(iteration_policy="accept")
+    solver = MOC2D(Wall.axis(), Wall.line(1), marcher=marcher, max_iterations=1)
+    kplus, kminus = solver.kernel.invariants(0.0, 2.0)
+    with pytest.raises(ValueError, match="does not advance downstream"):
+        marcher._interior_point(solver, (1., 0., 0., 2., kplus),
+                                (0., .1, 0., 2., kminus))
+
+
 def test_characteristic_net_uniform_channel_is_exact():
     inlet_y = np.linspace(0.0, 1.0, 11)
     result = MOC2D(
@@ -152,6 +215,25 @@ def test_uniform_axisymmetric_channel_is_exact():
     )
     assert result.mach == pytest.approx(2.5, abs=2.0e-11)
     assert result.angle == pytest.approx(0.0, abs=2.0e-11)
+
+
+def test_axis_adjacent_intersection_uses_midpoint_source_and_converges():
+    marcher = CharacNet()
+    solver = MOC2DAxi(Wall.line(1.0), marcher=marcher, max_iterations=100)
+    kernel = solver.kernel
+    xp, rp, tp, mp = 1.2489996, 0.0, 0.0, 1.6
+    xm, rm, tm, mm = 1.271393465, 0.02415577137, 0.94356155, 1.6783475
+    kp = kernel.invariants(tp, mp)[0]
+    km = kernel.invariants(tm, mm)[1]
+    x, r, theta, mach, iterations = marcher._interior_point(
+        solver, (xp, rp, tp, mp, kp), (xm, rm, tm, mm, km)
+    )
+    assert iterations < 100
+    kp_new, km_new = kernel.invariants(theta, mach)
+    assert kp_new == pytest.approx(kp + kernel.source_increment(
+        xp, x, rp, r, (tp + theta)/2, (mp + mach)/2, "C+"), abs=1.e-9)
+    assert km_new == pytest.approx(km + kernel.source_increment(
+        xm, x, rm, r, (tm + theta)/2, (mm + mach)/2, "C-"), abs=1.e-9)
 
 
 def test_same_family_crossing_is_detected():

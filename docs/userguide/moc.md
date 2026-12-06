@@ -87,6 +87,22 @@ same front, not a request for a smaller prescribed axial step.
 while `interpolate_line` samples a prescribed segment. Points outside the
 computed domain receive `NaN` by default.
 
+`result.iterations` records the number of outer fixed-point iterations at each
+node. An inlet or unused node is `-1`, while `0` denotes a non-iterative wall
+evaluation. `result.iteration_statistics()` reports the minimum, mean and
+maximum over iterative nodes only, together with the counts of iterative and
+direct nodes. These counts do not include iterations internal to the
+Prandtl--Meyer inversion; the two marchers also use different local equations.
+
+For `CharacNet`, exhausting `max_iterations` normally raises `RuntimeError`.
+For a diagnostic approximate march, select
+`CharacNet(iteration_policy="accept")`: the last iterate is used and each
+unconverged node is listed in `result.unconverged`, with its coordinates,
+final update and iteration count. This does not bypass geometric checks or
+ensure that the approximate solution is accurate. The diagnostic example
+`examples/moc/characnet__debug.py` also plots the computed parent-to-child
+segments if a calculation stops before a result can be returned.
+
 ### Compatibility kernels
 
 `MOCInvariantKernel` defines the interface between the geometric marcher and

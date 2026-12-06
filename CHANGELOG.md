@@ -23,6 +23,8 @@ pip show aerokit
 - `moc`: dedicated method-of-characteristics package with planar and axisymmetric solvers, configurable physical kernels, wall and non-reflecting boundaries, crossing diagnostics, mesh interpolation, and analytic simple waves.
 - `moc`: `VerticalFront` and `CharacNet` geometric marching kernels for prescribed axial fronts and direct characteristic-intersection nets.
 - `moc.CharacNet`: optional target coordinate for stopping on the first complete front downstream of a requested domain.
+- `moc`: per-node iteration counts and statistics; `CharacNet` can optionally accept and report nodes that reach the iteration limit.
+- `moc`: evaluate axisymmetric compatibility sources using midpoint flow states along characteristic segments.
 - `moc.plot`: reusable streamline/characteristic direction fields and path tracing, MOC progress animation, reconstructed meshes, and default-styled simple-wave ray bundles.
 
 ### [1.5.0](https://pypi.org/project/aerokit/) (2026-10-18)

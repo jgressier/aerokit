@@ -34,7 +34,7 @@ class MOCInvariantKernel:
         raise NotImplementedError
 
     def source_increment(self, x0, x1, y0, y1, theta, mach, family):
-        """Return the compatibility-source increment along one segment."""
+        """Return the source increment using the segment-midpoint flow state."""
         return 0.0
 
     def thermodynamic_fields(self, mach, pt0, rtt0, eta):

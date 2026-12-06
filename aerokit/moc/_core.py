@@ -118,6 +118,12 @@ class MOCResult:
     ``x`` is one-dimensional for a prescribed vertical-front march and has
     the same two-dimensional shape as ``y`` for a natural characteristic net.
     Use :attr:`x_grid` when code must support both layouts.
+
+    ``iterations`` counts outer fixed-point iterations per mesh node. Zero
+    marks a directly evaluated, non-iterative boundary; -1 marks an inlet or
+    unused node. This excludes iterations inside the Prandtl--Meyer inversion.
+    ``unconverged`` records CharacNet nodes accepted at the iteration limit;
+    each entry contains its kind, position, final update and iteration count.
     """
 
     x: np.ndarray
@@ -131,6 +137,19 @@ class MOCResult:
     crossings: list
     geometry: str
     gamma: float
+    iterations: np.ndarray = None
+    unconverged: list = None
+
+    def iteration_statistics(self):
+        """Return min/mean/max of iterative nodes and count direct boundaries."""
+        if self.iterations is None:
+            return {"count": 0, "direct": 0, "min": None, "mean": None, "max": None}
+        counts = np.asarray(self.iterations)
+        active = counts[counts > 0]
+        return {"count": int(active.size), "direct": int(np.count_nonzero(counts == 0)),
+                "min": int(active.min()) if active.size else None,
+                "mean": float(active.mean()) if active.size else None,
+                "max": int(active.max()) if active.size else None}
 
     @property
     def x_grid(self):
@@ -270,6 +289,8 @@ class MOC2D:
             raise ValueError("geometry must be 'planar' or 'axisymmetric'")
         if intersection_policy not in ("record", "raise", "ignore"):
             raise ValueError("invalid intersection_policy")
+        if not isinstance(max_iterations, (int, np.integer)) or max_iterations < 1:
+            raise ValueError("max_iterations must be a positive integer")
         self.bottom = bottom
         self.top = top
         self.geometry = geometry
@@ -291,7 +312,7 @@ class MOC2D:
             raise TypeError("marcher must provide a solve method")
 
     def _trace_invariant(self, x0, x1, y, theta, mach, y_previous,
-                         invariant_previous, family):
+                         invariant_previous, family, theta_previous, mach_previous):
         """Trace one compatibility value back to the previous front.
 
         The characteristic through the trial point ``(x1, y)`` is locally
@@ -312,7 +333,9 @@ class MOC2D:
             )
         value = np.interp(foot, y_previous, invariant_previous)
         value += self.kernel.source_increment(
-            x0, x1, foot, y, theta, mach, family
+            x0, x1, foot, y,
+            0.5 * (np.interp(foot, y_previous, theta_previous) + theta),
+            0.5 * (np.interp(foot, y_previous, mach_previous) + mach), family
         )
         return value, foot
 
@@ -389,6 +412,7 @@ class MOC2D:
         cplus[0], cminus[0] = self.kernel.invariants(theta0, mach0)
         cplus_foot_y = np.full_like(y, np.nan)
         cminus_foot_y = np.full_like(y, np.nan)
+        iterations = np.full(y.shape, -1, dtype=int)
         crossings = []
 
         if animate is True:
@@ -419,7 +443,8 @@ class MOC2D:
             mach_guess = mach[station - 1, 0]
             k_minus, minus_feet[0] = self._trace_invariant(
                 x[station - 1], x[station], y[station, 0], theta[station, 0],
-                mach_guess, y[station - 1], k_cminus_previous, "C-"
+                mach_guess, y[station - 1], k_cminus_previous, "C-",
+                theta[station - 1], mach[station - 1]
             )
             theta[station, 0], mach[station, 0] = self.kernel.state_from_wall(
                 theta[station, 0], k_minus, "C-"
@@ -428,21 +453,22 @@ class MOC2D:
                 theta[station, 0], mach[station, 0]
             )
             plus_feet[0] = np.nan
+            iterations[station, 0] = 0
 
             # Interior points receive one invariant from each family.
             for point in range(1, npoint - 1):
                 theta_guess = theta[station - 1, point]
                 mach_guess = mach[station - 1, point]
-                for _ in range(self.max_iterations):
+                for iteration_count in range(1, self.max_iterations + 1):
                     k_plus, plus_foot = self._trace_invariant(
                         x[station - 1], x[station], y[station, point],
                         theta_guess, mach_guess, y[station - 1],
-                        k_cplus_previous, "C+"
+                        k_cplus_previous, "C+", theta[station - 1], mach[station - 1]
                     )
                     k_minus, minus_foot = self._trace_invariant(
                         x[station - 1], x[station], y[station, point],
                         theta_guess, mach_guess, y[station - 1],
-                        k_cminus_previous, "C-"
+                        k_cminus_previous, "C-", theta[station - 1], mach[station - 1]
                     )
                     theta_new, mach_new = self.kernel.state_from_invariants(
                         k_plus, k_minus
@@ -453,6 +479,7 @@ class MOC2D:
                 else:
                     raise RuntimeError(f"MOC iteration did not converge at station {station}, point {point}")
                 theta[station, point], mach[station, point] = theta_new, mach_new
+                iterations[station, point] = iteration_count
                 cplus[station, point], cminus[station, point] = self.kernel.invariants(
                     theta_new, mach_new
                 )
@@ -465,11 +492,11 @@ class MOC2D:
                 k_minus = float(self.top.cminus_invariant(x[station]))
                 theta_guess = theta[station - 1, -1]
                 mach_guess = mach[station - 1, -1]
-                for _ in range(self.max_iterations):
+                for iteration_count in range(1, self.max_iterations + 1):
                     k_plus, plus_foot = self._trace_invariant(
                         x[station - 1], x[station], y[station, -1],
                         theta_guess, mach_guess, y[station - 1],
-                        k_cplus_previous, "C+"
+                        k_cplus_previous, "C+", theta[station - 1], mach[station - 1]
                     )
                     theta_new, mach_new = self.kernel.state_from_invariants(
                         k_plus, k_minus
@@ -485,17 +512,19 @@ class MOC2D:
                         f"MOC iteration did not converge at top boundary, station {station}"
                     )
                 theta[station, -1], mach[station, -1] = theta_new, mach_new
+                iterations[station, -1] = iteration_count
                 cplus[station, -1], cminus[station, -1] = self.kernel.invariants(
                     theta_new, mach_new
                 )
                 plus_feet[-1] = plus_foot
             else:
+                iterations[station, -1] = 0
                 theta[station, -1] = float(self.top.tangent_angle(x[station]))
                 mach_guess = mach[station - 1, -1]
                 k_plus, plus_feet[-1] = self._trace_invariant(
                     x[station - 1], x[station], y[station, -1],
                     theta[station, -1], mach_guess, y[station - 1],
-                    k_cplus_previous, "C+"
+                    k_cplus_previous, "C+", theta[station - 1], mach[station - 1]
                 )
                 theta[station, -1], mach[station, -1] = self.kernel.state_from_wall(
                     theta[station, -1], k_plus, "C+"
@@ -539,7 +568,7 @@ class MOC2D:
         rho, p = self.kernel.thermodynamic_fields(mach, pt0, rtt0, eta)
         return MOCResult(
             x, y, mach, theta, rho, p, cplus_foot_y, cminus_foot_y,
-            crossings, self.geometry, self.gamma
+            crossings, self.geometry, self.gamma, iterations
         )
 
 
