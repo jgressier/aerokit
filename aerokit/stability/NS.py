@@ -15,6 +15,7 @@ Available functions
 """
 
 import numpy as np
+from collections.abc import Mapping
 from time import perf_counter
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
@@ -164,6 +165,9 @@ class NSaxi(LinOperator):
             self._B[irow, irow] = 1.0
 
 
+NSCYL_VARIABLES = ('rho', 'ux', 'ur', 'utheta', 'rt')
+
+
 class NScyl(LinOperator):
     """Inviscid compressible biglobal stability on an annular sector.
 
@@ -171,12 +175,20 @@ class NScyl(LinOperator):
     variables (rho, ux, ur, utheta, RT). The base flow has axial velocity Ux,
     density rho, and uniform pressure P; Ux and rho may vary in r and theta.
     The theta endpoints are periodic and excluded at the upper endpoint.
-    At rmin density and RT perturbations satisfy zero radial derivative;
+    By default, at rmin density and RT perturbations satisfy zero radial derivative;
     radial and azimuthal velocity perturbations vanish. Axial velocity uses
     homogeneous Dirichlet by default; ``ux_inner_bc='neumann'`` imposes its
     zero radial derivative instead. All perturbations vanish at rmax.
     Zero derivatives of density and RT imply zero pressure derivative only
     where the base density and RT also have zero radial derivatives.
+    ``inner_bc`` and ``outer_bc`` can instead specify a mapping for each of
+    rho, ux, ur, utheta and rt to homogeneous 'dirichlet' or 'neumann'.
+    When a mapping is supplied, omitted variables default to Dirichlet, and
+    its ux entry takes precedence over ``ux_inner_bc``. Without an inner
+    mapping the original inner conditions and ``ux_inner_bc`` are preserved;
+    without an outer mapping all variables use Dirichlet. Neumann conditions
+    constrain the auxiliary radial derivative. Pressure is reconstructed from
+    rho and RT rather than imposed independently.
     rmin must be positive; this option does not impose full axis regularity.
     ``radial_mapping`` optionally maps uniform computational coordinates to a
     nonuniform physical radial grid via CompactFiniteDifference.
@@ -186,7 +198,8 @@ class NScyl(LinOperator):
     """
 
     def __init__(self, nr, ntheta, rmin, rmax, delta_theta=2*np.pi,
-                 basestate=None, order=4, ux_inner_bc='dirichlet', radial_mapping=None):
+                 basestate=None, order=4, ux_inner_bc='dirichlet', radial_mapping=None,
+                 inner_bc=None, outer_bc=None):
         if rmin <= 0 or not np.isfinite(rmin):
             raise ValueError("NScyl requires finite rmin > 0")
         if not np.isfinite(delta_theta) or delta_theta <= 0:
@@ -194,6 +207,10 @@ class NScyl(LinOperator):
         if ux_inner_bc not in ('dirichlet', 'neumann'):
             raise ValueError("ux_inner_bc must be 'dirichlet' or 'neumann'")
         self.ux_inner_bc = ux_inner_bc
+        if inner_bc is None:
+            inner_bc = {'rho': 'neumann', 'rt': 'neumann', 'ux': ux_inner_bc}
+        self.inner_bc = self._normalize_boundary_conditions(inner_bc)
+        self.outer_bc = self._normalize_boundary_conditions(outer_bc)
         self.radial = CompactFiniteDifference(nr, rmin, rmax, order=order, mapping=radial_mapping)
         self.angular = CompactFiniteDifference(ntheta, 0, delta_theta, periodic=True, order=order)
         self.nr, self.ntheta = self.radial.npts, self.angular.npts
@@ -202,6 +219,20 @@ class NScyl(LinOperator):
         self._B = None
         if basestate is not None:
             self.set_basestate(basestate)
+
+    @staticmethod
+    def _normalize_boundary_conditions(spec):
+        if spec is None:
+            spec = {}
+        if not isinstance(spec, Mapping):
+            raise TypeError("boundary conditions must be a mapping")
+        unknown = set(spec) - set(NSCYL_VARIABLES)
+        if unknown:
+            raise ValueError("unknown boundary variables: {}".format(sorted(unknown)))
+        result = {name: spec.get(name, 'dirichlet') for name in NSCYL_VARIABLES}
+        if any(kind not in ('dirichlet', 'neumann') for kind in result.values()):
+            raise ValueError("boundary conditions must be 'dirichlet' or 'neumann'")
+        return result
 
     @property
     def dim(self):
@@ -298,11 +329,13 @@ class NScyl(LinOperator):
             mass[rows, :] = 0
             L[rows, rows] = 1
         # Auxiliary variables are ordered [q, dq/dr, dq/dtheta].
-        neumann_variables = (0, 4) + ((1,) if self.ux_inner_bc == 'neumann' else ())
-        for variable in neumann_variables:
-            rows = variable*n + np.arange(nt)
-            L[rows, rows] = 0
-            L[rows, (5 + variable)*n + np.arange(nt)] = 1
+        for offset, bc in ((0, self.inner_bc), (n-nt, self.outer_bc)):
+            for variable, name in enumerate(NSCYL_VARIABLES):
+                if bc[name] == 'neumann':
+                    points = offset + np.arange(nt)
+                    rows = variable*n + points
+                    L[rows, rows] = 0
+                    L[rows, (5 + variable)*n + points] = 1
         zero = sp.csr_matrix((5*n, 5*n))
         Ar5, Br5 = sp.kron(sp.eye(5), Ar), sp.kron(sp.eye(5), Br)
         At5, Bt5 = sp.kron(sp.eye(5), At), sp.kron(sp.eye(5), Bt)
