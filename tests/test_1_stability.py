@@ -1,6 +1,7 @@
 import aerokit.stability as stab
 import numpy as np
 import pytest
+import scipy.sparse as sp
 
 
 def test_base_initdefault():
@@ -54,3 +55,20 @@ def test_rayleigh_exact_eigenpair_exits_on_singular_correction():
 
     assert omega == omega_exact
     assert np.allclose(mode, initial_mode / np.linalg.norm(initial_mode))
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_rayleigh_generalized_singular_mass(sparse):
+    operator = stab.LinOperator(3)
+    k = np.array([[1.1 + 0.1j, 0.5, 0], [0, 2, 0], [-1, -1, 1]])
+    mass = np.diag([1.0, 1.0, 0.0])
+    if sparse:
+        k, mass = sp.csc_matrix(k), sp.csc_matrix(mass)
+    operator._B = k
+    operator._At = mass / operator._harmonic_time_coef
+    omega, vector, iterations, residual = operator.converge_eigenpair(
+        1 + 0.1j, [1, 0.01, 1.01], niter=20, tol=1e-11, strict=True, return_info=True
+    )
+    assert omega == pytest.approx(1.1 + 0.1j, abs=1e-10)
+    assert iterations > 0 and residual < 1e-11
+    assert np.linalg.norm(k @ vector - omega * (mass @ vector)) < 1e-10

@@ -1,7 +1,7 @@
 import numpy as np
-import numpy.linalg as nplin
 import scipy.linalg as scilin
 import aerokit.common.numspectral as ns
+from aerokit.stability.eigen import rayleigh_iteration
 from typing import Any
 
 
@@ -86,36 +86,18 @@ class LinOperator:
         order = np.argsort(sortmethod[sort](vals))
         return vals, vects, order
 
-    def converge_eigenpair(self, omega, eigenmode, niter=10):
-        """
-        apply a Rayleigh quotient iteration convergence process to an estimate of eigenvalue, eigenmode
-        of the (B- M*j*omega)*eigenmode = 0 stability problem
+    def converge_eigenpair(self, omega, eigenmode, niter=10, *, tol=1e-9, strict=False, return_info=False):
+        """Refine an eigenpair of the operator's generalized pencil.
 
-        Args:
-            omega (_type_): _description_
-            eigenmode (_type_): _description_
+        The original two-value return remains the default. Set return_info to
+        receive (omega, eigenmode, iteration_count, relative_residual); strict
+        raises if the requested residual is not met within niter iterations.
+        Dense and sparse pencils and singular mass matrices are supported.
         """
         B, M = self.get_RHS_time_matrices()
-        M = self._harmonic_time_coef * M  # must use explicit multiplication instead of *= (kind exception)
-        new_eigm = eigenmode / nplin.norm(eigenmode)
-        # print(omega, np.vdot(new_eigm, B @ new_eigm)/np.vdot(new_eigm, M @ new_eigm))
-        new_omega = omega
-        for _ in range(niter):
-            # # since matrix becomes singular with convergence, lstsqr is prefered
-            # w, *_ = nplin.lstsq(B-new_omega*M, new_eigm, rcond=None)
-            try:
-                w = nplin.solve(B - new_omega * M, new_eigm)
-                new_eigm = w / nplin.norm(w)
-                new_omega = np.vdot(new_eigm, B @ new_eigm) / np.vdot(new_eigm, M @ new_eigm)
-                # print(i, nplin.norm((B-new_omega*M)@ new_eigm), new_omega)
-            except nplin.LinAlgError as err:
-                if "Singular matrix" in str(err):
-                    # Exact convergence makes B - omega*M singular: there is
-                    # no correction to solve for, so keep the last eigenpair.
-                    break
-                else:
-                    raise
-        return new_omega, new_eigm
+        result = rayleigh_iteration(B, self._harmonic_time_coef * M, omega, eigenmode,
+                                    tol=tol, maxiter=niter, strict=strict)
+        return result if return_info else result[:2]
 
 
 # ===============================================================
