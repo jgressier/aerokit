@@ -72,3 +72,20 @@ def test_rayleigh_generalized_singular_mass(sparse):
     assert omega == pytest.approx(1.1 + 0.1j, abs=1e-10)
     assert iterations > 0 and residual < 1e-11
     assert np.linalg.norm(k @ vector - omega * (mass @ vector)) < 1e-10
+
+
+def test_rayleigh_uses_injected_linear_solver():
+    operator = stab.LinOperator(2)
+    operator._B = np.diag([1.0, 2.0])
+    operator._At = np.eye(2) / operator._harmonic_time_coef
+    calls = []
+
+    def solver(matrix, rhs):
+        calls.append(1)
+        return np.linalg.solve(matrix, rhs)
+
+    omega, _, count, residual = operator.converge_eigenpair(
+        1.1, [1, 0.1], niter=20, strict=True, return_info=True, linear_solve=solver
+    )
+    assert omega == pytest.approx(1.0)
+    assert count == len(calls) > 0 and residual < 1e-9

@@ -86,7 +86,7 @@ class LinOperator:
         order = np.argsort(sortmethod[sort](vals))
         return vals, vects, order
 
-    def converge_eigenpair(self, omega, eigenmode, niter=10, *, tol=1e-9, strict=False, return_info=False):
+    def converge_eigenpair(self, omega, eigenmode, niter=10, *, tol=1e-9, strict=False, return_info=False, linear_solve=None):
         """Refine an eigenpair of the operator's generalized pencil.
 
         The original two-value return remains the default. Set return_info to
@@ -96,7 +96,8 @@ class LinOperator:
         """
         B, M = self.get_RHS_time_matrices()
         result = rayleigh_iteration(B, self._harmonic_time_coef * M, omega, eigenmode,
-                                    tol=tol, maxiter=niter, strict=strict)
+                                    tol=tol, maxiter=niter, strict=strict,
+                                    linear_solve=linear_solve)
         return result if return_info else result[:2]
 
 
