@@ -95,6 +95,23 @@ class CompactFiniteDifference:
             A = A @ sp.diags(self._J, format='csc')
         return A.tocsc(), B
 
+    def bloch_matrices(self, derivative=1, phase=0.0):
+        """Periodic compact constraints with u(x+L)=exp(i*phase)u(x)."""
+        if not self.periodic:
+            raise ValueError('Bloch phase requires a periodic grid')
+        if not np.isfinite(phase):
+            raise ValueError('Bloch phase must be finite')
+        A, B = self.matrices(derivative)
+        if phase == 0:
+            return A, B
+        def wrap(matrix):
+            matrix = matrix.tocoo().astype(complex)
+            diff = matrix.col - matrix.row
+            matrix.data[diff < -(self.npts // 2)] *= np.exp(1j * phase)
+            matrix.data[diff > self.npts // 2] *= np.exp(-1j * phase)
+            return matrix.tocsc()
+        return wrap(A), wrap(B)
+
     def _computational_matrices(self, derivative):
         if derivative not in (1, 2):
             raise ValueError("derivative must be 1 or 2")

@@ -174,7 +174,8 @@ class NScyl(LinOperator):
     Perturbations vary as exp(i*kx*x - i*omega*t), with five primitive
     variables (rho, ux, ur, utheta, RT). The base flow has axial velocity Ux,
     density rho, and uniform pressure P; Ux and rho may vary in r and theta.
-    The theta endpoints are periodic and excluded at the upper endpoint.
+    The upper theta endpoint is excluded. ``bloch_phase`` imposes
+    q(theta+delta_theta)=exp(1j*bloch_phase)q(theta); the base flow remains periodic.
     By default, at rmin density and RT perturbations satisfy zero radial derivative;
     radial and azimuthal velocity perturbations vanish. Axial velocity uses
     homogeneous Dirichlet by default; ``ux_inner_bc='neumann'`` imposes its
@@ -199,11 +200,14 @@ class NScyl(LinOperator):
 
     def __init__(self, nr, ntheta, rmin, rmax, delta_theta=2*np.pi,
                  basestate=None, order=4, ux_inner_bc='dirichlet', radial_mapping=None,
-                 inner_bc=None, outer_bc=None):
+                 inner_bc=None, outer_bc=None, bloch_phase=0.0):
         if rmin <= 0 or not np.isfinite(rmin):
             raise ValueError("NScyl requires finite rmin > 0")
         if not np.isfinite(delta_theta) or delta_theta <= 0:
             raise ValueError("delta_theta must be positive and finite")
+        if not np.isfinite(bloch_phase):
+            raise ValueError("bloch_phase must be finite")
+        self.bloch_phase = float(bloch_phase)
         if ux_inner_bc not in ('dirichlet', 'neumann'):
             raise ValueError("ux_inner_bc must be 'dirichlet' or 'neumann'")
         self.ux_inner_bc = ux_inner_bc
@@ -338,7 +342,10 @@ class NScyl(LinOperator):
                     L[rows, (5 + variable)*n + points] = 1
         zero = sp.csr_matrix((5*n, 5*n))
         Ar5, Br5 = sp.kron(sp.eye(5), Ar), sp.kron(sp.eye(5), Br)
-        At5, Bt5 = sp.kron(sp.eye(5), At), sp.kron(sp.eye(5), Bt)
+        at_mode, bt_mode = self.angular.bloch_matrices(1, self.bloch_phase)
+        At_mode = sp.kron(sp.eye(self.nr), at_mode, format='csc')
+        Bt_mode = sp.kron(sp.eye(self.nr), bt_mode, format='csc')
+        At5, Bt5 = sp.kron(sp.eye(5), At_mode), sp.kron(sp.eye(5), Bt_mode)
         self._B = sp.vstack((L, sp.hstack((Br5, -Ar5, zero)),
                              sp.hstack((Bt5, zero, -At5))), format='csc')
         self._B.eliminate_zeros()
